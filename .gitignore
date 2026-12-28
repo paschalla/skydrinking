@@ -1,0 +1,4 @@
+/target/
+/qa-artifacts/
+*.log
+.DS_Store
