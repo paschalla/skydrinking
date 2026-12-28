@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>get in nerd, we're skydrinking. — Live Flight Radar</title>
+
+  <!-- Fonts: Barlow Condensed (Airport Wayfinding Signage), Space Grotesk (Terminal UI), Share Tech Mono & JetBrains Mono (Split-Flap Departure Board) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Share+Tech+Mono&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Space Grotesk"', 'system-ui', 'sans-serif'],
+            signage: ['"Barlow Condensed"', 'system-ui', 'sans-serif'],
+            board: ['"Share Tech Mono"', '"JetBrains Mono"', 'monospace'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+          },
+          colors: {
+            radar: {
+              bg: '#060a12',
+              panel: '#0c1322',
+              card: '#111b2e',
+              border: '#1e2d4a',
+              accent: '#38bdf8',
+              emerald: '#10b981',
+              amber: '#f59e0b',
+              rose: '#f43f5e',
+              sign: '#facc15'
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Leaflet Map CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <style>
+    /* Dynamic theme tokens (updated live by custom color switcher) */
+    :root {
+      --accent: #f472b6;
+      --accent-2: #38bdf8;
+      --accent-glow: rgba(244, 114, 182, 0.55);
+      --accent-soft: rgba(244, 114, 182, 0.16);
+      --accent-border: rgba(244, 114, 182, 0.45);
+    }
+
+    /* Custom scrollbar & radar HUD polish */
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      margin: 0;
+      background-color: #060a12;
+      color: #e2e8f0;
+      overflow-x: hidden;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0c1322; }
+    ::-webkit-scrollbar-thumb { background: #233554; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+    /* Dynamic accent utility classes */
+    .theme-text { color: var(--accent) !important; }
+    .theme-text-2 { color: var(--accent-2) !important; }
+    .theme-badge {
+      background: var(--accent-soft) !important;
+      border-color: var(--accent-border) !important;
+      color: var(--accent) !important;
+    }
+    .theme-btn-active {
+      background: var(--accent-soft) !important;
+      border-color: var(--accent-border) !important;
+      color: var(--accent) !important;
+      box-shadow: 0 0 14px -4px var(--accent-glow);
+    }
+    .theme-gradient-text {
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    /* ===== AIRPORT TERMINAL WAYFINDING & SPLIT-FLAP BOARD AESTHETICS ===== */
+    .airport-sign {
+      background: #facc15;
+      color: #090d16;
+      font-family: 'Barlow Condensed', sans-serif;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      border: 1px solid #fde047;
+      box-shadow: 0 2px 10px rgba(250, 204, 21, 0.22);
+    }
+    .airport-sign-dark {
+      background: #0b101b;
+      color: #facc15;
+      font-family: 'Barlow Condensed', sans-serif;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border: 1px solid rgba(250, 204, 21, 0.45);
+    }
+
+    /* Solari Mechanical Split-Flap Tile Readout */
+    .split-flap-box {
+      position: relative;
+      background: linear-gradient(180deg, #101726 0%, #0b101b 49%, #05080f 50%, #0d1422 100%);
+      border: 1px solid #223250;
+      border-radius: 10px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 12px rgba(0,0,0,0.45);
+      overflow: hidden;
+    }
+    .split-flap-box::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 50%;
+      height: 1px;
+      background: rgba(0, 0, 0, 0.78);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
+      pointer-events: none;
+    }
+    .split-flap-val {
+      font-family: 'Share Tech Mono', 'JetBrains Mono', monospace;
+      letter-spacing: 0.04em;
+      text-shadow: 0 0 10px rgba(255, 255, 255, 0.14);
+    }
+    @keyframes flapTick {
+      0% { transform: scaleY(0.82); opacity: 0.65; }
+      55% { transform: scaleY(1.04); opacity: 1; }
+      100% { transform: scaleY(1); opacity: 1; }
+    }
+    .flap-tick {
+      animation: flapTick 0.26s ease-out;
+    }
+
+    /* Perforated Boarding Pass Card */
+    .boarding-pass {
+      position: relative;
+      background: linear-gradient(180deg, #121d32 0%, #0d1525 100%);
+      border: 1px solid #263a5e;
+      border-radius: 16px;
+    }
+    .boarding-pass-divider {
+      position: relative;
+      border-top: 1.5px dashed #2d436b;
+      margin: 12px -14px;
+    }
+    .boarding-pass-divider::before,
+    .boarding-pass-divider::after {
+      content: '';
+      position: absolute;
+      top: -9px;
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      background: #0c1322;
+      border: 1px solid #263a5e;
+    }
+    .boarding-pass-divider::before { left: -9px; }
+    .boarding-pass-divider::after { right: -9px; }
+
+    /* Pure-CSS Boarding Pass Barcode */
+    .pass-barcode {
+      height: 22px;
+      width: 100%;
+      opacity: 0.55;
+      border-radius: 3px;
+      background: repeating-linear-gradient(
+        90deg,
+        #e2e8f0 0px, #e2e8f0 2px,
+        transparent 2px, transparent 4px,
+        #e2e8f0 4px, #e2e8f0 5px,
+        transparent 5px, transparent 8px,
+        #e2e8f0 8px, #e2e8f0 11px,
+        transparent 11px, transparent 13px,
+        #e2e8f0 13px, #e2e8f0 14px,
+        transparent 14px, transparent 17px,
+        #e2e8f0 17px, #e2e8f0 20px,
+        transparent 20px, transparent 22px
+      );
+    }
+
+    /* Runway Threshold Scrubber Track */
+    .runway-piano {
+      width: 10px;
+      height: 16px;
+      border-radius: 2px;
+      background: repeating-linear-gradient(
+        180deg,
+        rgba(226, 232, 240, 0.75) 0px, rgba(226, 232, 240, 0.75) 2px,
+        transparent 2px, transparent 4px
+      );
+    }
+
+    /* Subtle Terminal Departure-Board LED Grid Texture */
+    .terminal-header-bg {
+      background-image:
+        radial-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 0),
+        linear-gradient(180deg, #0d1526 0%, #090f1c 100%);
+      background-size: 8px 8px, 100% 100%;
+    }
+
+    /* Leaflet dark theme overrides */
+    .leaflet-container {
+      background: radial-gradient(circle at 50% 45%, #0c172b 0%, #060a12 80%) !important;
+      font-family: 'Inter', sans-serif !important;
+    }
+    /* Keyless Dark OSM tile filter (only applies to OSM layer, never affects NEXRAD or pins) */
+    .dark-osm-tiles {
+      filter: invert(100%) hue-rotate(180deg) brightness(86%) contrast(94%) saturate(65%);
+    }
+    /* Built-in ATC Vector Map labels */
+    .atc-state-label {
+      color: rgba(148, 163, 184, 0.34);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      pointer-events: none;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+      white-space: nowrap;
+    }
+    .atc-hub-label {
+      color: rgba(148, 163, 184, 0.72);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9px;
+      font-weight: 600;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    .leaflet-popup-content-wrapper, .leaflet-popup-tip {
+      background: rgba(12, 19, 34, 0.95) !important;
+      color: #e2e8f0 !important;
+      border: 1px solid #263a5e !important;
+      backdrop-filter: blur(8px);
+      border-radius: 12px !important;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.6) !important;
+    }
+    .leaflet-popup-close-button { color: #94a3b8 !important; }
+    .leaflet-control-zoom a {
+      background: rgba(12, 19, 34, 0.9) !important;
+      color: #e2e8f0 !important;
+      border-color: #1e2d4a !important;
+    }
+    .leaflet-control-zoom a:hover {
+      background: #172542 !important;
+      color: #38bdf8 !important;
+    }
+    .leaflet-control-attribution {
+      background: rgba(6, 10, 18, 0.72) !important;
+      color: #64748b !important;
+      font-size: 10px !important;
+    }
+    .leaflet-control-attribution a { color: #94a3b8 !important; }
+
+    /* Pulsing radar beacon animation */
+    @keyframes radarPulse {
+      0% { transform: scale(0.75); opacity: 0.9; }
+      70% { transform: scale(2.2); opacity: 0; }
+      100% { transform: scale(2.2); opacity: 0; }
+    }
+    .plane-pulse {
+      position: absolute;
+      inset: -8px;
+      border-radius: 9999px;
+      border: 2px solid var(--accent);
+      animation: radarPulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      pointer-events: none;
+    }
+    .plane-pulse.live { border-color: #10b981; }
+    .plane-pulse.inbound { border-color: #f59e0b; }
+
+    /* Range slider styling for flight time scrubber */
+    input[type="range"].flight-scrubber {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"].flight-scrubber::-webkit-slider-runnable-track {
+      height: 10px;
+      border-radius: 4px;
+      background:
+        repeating-linear-gradient(90deg, rgba(255,255,255,0.35) 0px, rgba(255,255,255,0.35) 10px, transparent 10px, transparent 22px) center / 100% 2px no-repeat,
+        #162136;
+      border: 1px solid #263a5e;
+    }
+    input[type="range"].flight-scrubber::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 18px;
+      width: 18px;
+      border-radius: 9999px;
+      background: var(--accent);
+      border: 2px solid #060a12;
+      box-shadow: 0 0 12px var(--accent-glow);
+      margin-top: -5px;
+    }
+
+    /* Waypoint & Landmark label tooltip */
+    .wp-tooltip {
+      background: rgba(12, 19, 34, 0.9) !important;
+      border: 1px solid var(--accent-border) !important;
+      color: #e2e8f0 !important;
+      font-family: 'JetBrains Mono', monospace !important;
+      font-size: 10px !important;
+      padding: 2px 6px !important;
+      border-radius: 6px !important;
+      box-shadow: none !important;
+    }
+  </style>
+</head>
+
+<body class="bg-radar-bg text-slate-100 font-sans antialiased flex flex-col h-screen overflow-hidden">
+
+  <!-- ==================== TOP COMMAND HEADER (AIRPORT WAYFINDING SIGN) ==================== -->
+  <header class="z-30 terminal-header-bg backdrop-blur-md border-b border-radar-border px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+    <!-- Left: Airport Departures Signage + Skydrinking Motif Brand -->
+    <div class="flex items-center gap-2.5 flex-wrap">
+      <div class="flex items-center gap-2.5">
+        <div class="w-10 h-10 rounded-xl airport-sign flex flex-col items-center justify-center shrink-0 leading-none">
+          <span class="text-base leading-none" aria-hidden="true">✈</span>
+          <span class="text-[8px] font-extrabold tracking-widest mt-0.5">DEP</span>
+        </div>
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="font-signage font-extrabold text-lg sm:text-xl tracking-wide leading-none theme-gradient-text uppercase">
+              get in nerd, we're skydrinking.
+            </h1>
+            <span id="headerFlightTitle" class="split-flap-box inline-flex items-center px-2.5 py-0.5 text-xs font-board font-bold text-amber-300 tracking-wider">
+              UAL1017
+            </span>
+            <span id="feedStatusBadge" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-board font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 uppercase tracking-wider">
+              <span id="feedStatusDot" class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></span>
+              <span id="feedStatusText">ON TIME • SCHED</span>
+            </span>
+            <span id="wasmStatusBadge" title="Loading Rust/WASM core..." class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-board font-semibold bg-orange-500/15 text-orange-300 border border-orange-400/35 uppercase tracking-wider">
+              <span aria-hidden="true">🦀</span>
+              <span id="wasmStatusText">RUST/WASM</span>
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 mt-1 flex-wrap">
+            <span class="airport-sign px-1.5 py-0 rounded text-[10px] leading-4">GATE E9</span>
+            <p id="headerSubtitle" class="text-[11px] font-board text-slate-400 tracking-wide">
+              B739 • PHX ▸ IAD (GATE D24) • 1,954 MI
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Leg Toggle + On-the-Fly Flight Number Input -->
+      <div class="flex items-center gap-1.5 flex-wrap ml-0 sm:ml-1">
+        <div class="flex items-center bg-radar-bg p-1 rounded-xl border border-radar-border">
+          <button id="btnModeOutbound" onclick="switchLeg('outbound')"
+            class="px-2 py-1 rounded-lg text-[11px] font-signage tracking-wider uppercase font-bold transition-all border theme-btn-active">
+            DEP: UAL1017
+          </button>
+          <button id="btnModeInbound" onclick="switchLeg('inbound')"
+            class="px-2 py-1 rounded-lg text-[11px] font-signage tracking-wider uppercase font-semibold text-slate-400 hover:text-slate-200 transition-all border border-transparent">
+            ARR: UAL709
+          </button>
+        </div>
+
+        <!-- Type any flight number on the fly -->
+        <form onsubmit="handleQuickFlightSubmit(event)" class="flex items-center bg-radar-bg rounded-xl border border-radar-border focus-within:border-amber-400/70 p-0.5 pl-2.5">
+          <input id="quickFlightInput" type="text" value="UAL1017" maxlength="10" placeholder="FLIGHT #"
+            aria-label="Enter any ICAO flight callsign"
+            class="w-24 sm:w-28 bg-transparent text-xs font-board font-semibold uppercase tracking-wider text-amber-200 placeholder-slate-500 focus:outline-none" />
+          <button type="submit"
+            class="px-2.5 py-1 rounded-lg text-[11px] font-signage uppercase tracking-wider font-bold transition-all border theme-badge hover:brightness-125">
+            Track
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Right: Custom Color Theme Swatches, Terminal Clocks, PA Chime & Actions -->
+    <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+      <!-- Custom Color Theme Palette -->
+      <div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-radar-bg border border-radar-border" title="Switch Custom Radar Color Theme">
+        <span class="hidden md:inline text-[10px] font-signage tracking-widest uppercase text-slate-400 mr-0.5">Vibe</span>
+        <button onclick="applyTheme('skydrink')" data-theme-btn="skydrink" title="Skydrink Neon (Pink + Cyan)"
+          class="w-4 h-4 rounded-full bg-gradient-to-tr from-pink-400 to-sky-400 ring-2 ring-white/80 transition-transform hover:scale-110"></button>
+        <button onclick="applyTheme('cyan')" data-theme-btn="cyan" title="Classic ATC Cyan"
+          class="w-4 h-4 rounded-full bg-gradient-to-tr from-sky-400 to-emerald-400 opacity-75 hover:opacity-100 transition-transform hover:scale-110"></button>
+        <button onclick="applyTheme('bourbon')" data-theme-btn="bourbon" title="Mile-High Bourbon (Amber + Rose)"
+          class="w-4 h-4 rounded-full bg-gradient-to-tr from-amber-400 to-rose-400 opacity-75 hover:opacity-100 transition-transform hover:scale-110"></button>
+        <button onclick="applyTheme('lime')" data-theme-btn="lime" title="Night-Vision Lime"
+          class="w-4 h-4 rounded-full bg-gradient-to-tr from-lime-400 to-cyan-400 opacity-75 hover:opacity-100 transition-transform hover:scale-110"></button>
+        <button onclick="applyTheme('violet')" data-theme-btn="violet" title="Midnight Cabin Violet"
+          class="w-4 h-4 rounded-full bg-gradient-to-tr from-violet-400 to-fuchsia-400 opacity-75 hover:opacity-100 transition-transform hover:scale-110"></button>
+      </div>
+
+      <!-- Dual Timezone Live Departure Board Clock -->
+      <div class="hidden 2xl:flex items-center gap-3 px-3 py-1.5 rounded-xl split-flap-box font-board text-xs text-amber-200">
+        <span><span class="text-amber-400">PHX</span> <span id="clockPhx">--:--</span></span>
+        <span class="text-slate-600">|</span>
+        <span><span class="text-emerald-400">IAD</span> <span id="clockIad">--:--</span></span>
+        <span class="text-slate-600">|</span>
+        <span><span class="text-slate-500">ZULU</span> <span id="clockUtc">--:--</span></span>
+      </div>
+
+      <button onclick="triggerPaAnnouncement()" title="Play Airport Terminal PA Chime & Announcement"
+        class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl airport-sign-dark hover:bg-amber-400/15 text-xs transition-all">
+        <span>🔔</span>
+        <span class="hidden sm:inline">PA Chime</span>
+      </button>
+
+      <button onclick="copyStatusUpdate()" title="Copy skydrinking flight update for group chat"
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-radar-card hover:bg-slate-800 border border-radar-border hover:border-amber-400/50 text-xs font-signage uppercase tracking-wider font-bold text-slate-200 transition-all">
+        <span>🍸</span>
+        <span class="hidden sm:inline">Share Status</span>
+      </button>
+
+      <button onclick="openSettingsModal()" title="Configure Live ADS-B feed & radar layers"
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-signage uppercase tracking-wider font-bold transition-all theme-badge hover:brightness-125">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"/>
+        </svg>
+        <span>ATC Feed</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== TERMINAL PA & CONCOURSE SIGNAGE STRIP ==================== -->
+  <div class="z-20 bg-[#080c15] border-b border-radar-border px-3 sm:px-5 py-1.5 flex items-center justify-between gap-3 shrink-0 text-[11px]">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="airport-sign px-1.5 py-0.5 rounded text-[10px] leading-none shrink-0">TERMINAL PA</span>
+      <span class="text-amber-400 font-board hidden sm:inline shrink-0">▸</span>
+      <p id="paTickerText" class="font-board text-amber-200/90 tracking-wide truncate">
+        NOW BOARDING GROUP NERD AT PHX GATE E9 — GET IN NERD, WE'RE SKYDRINKING.
+      </p>
+    </div>
+    <button onclick="triggerPaAnnouncement()" class="shrink-0 font-board text-[10px] uppercase tracking-wider text-slate-400 hover:text-amber-300 transition-colors">
+      [NEXT PA ↻]
+    </button>
+  </div>
+
+  <!-- ==================== MAIN WORKSPACE ==================== -->
+  <main class="flex-1 flex flex-col lg:flex-row min-h-0 relative overflow-hidden">
+
+    <!-- LEFT / TOP: INTERACTIVE RADAR MAP -->
+    <section class="relative flex-1 min-h-[46vh] lg:min-h-0 flex flex-col">
+      <div id="map" class="w-full h-full z-10"></div>
+
+      <!-- Floating Top-Left Map Controls: Camera & Overlays -->
+      <div class="absolute top-3 left-14 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+        <!-- Quick Focus Pills -->
+        <div class="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+          <button onclick="focusCamera('plane')" id="btnFollowCam"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-radar-panel/90 backdrop-blur-md border border-sky-400/50 text-sky-300 hover:bg-sky-500/20 shadow-lg transition-all flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+            Lock Plane
+          </button>
+          <button onclick="focusCamera('route')"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-200 hover:border-sky-400/50 shadow-lg transition-all">
+            Full Route
+          </button>
+          <button onclick="focusCamera('phx')"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-200 hover:border-sky-400/50 shadow-lg transition-all">
+            PHX
+          </button>
+          <button onclick="focusCamera('iad')"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-200 hover:border-emerald-400/50 shadow-lg transition-all">
+            IAD
+          </button>
+        </div>
+
+        <!-- Layer Toggles: NEXRAD Weather Radar, Waypoints, Traffic, Map Style -->
+        <div class="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+          <button id="btnToggleRadar" onclick="toggleWeatherRadar()"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/20 backdrop-blur-md border border-emerald-400/50 text-emerald-300 shadow-lg transition-all flex items-center gap-1.5"
+            title="Toggle Live NOAA/IEM NEXRAD Weather Radar">
+            <span>🌦</span> NEXRAD
+          </button>
+          <button id="btnToggleWaypoints" onclick="toggleWaypoints()"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-sky-500/20 backdrop-blur-md border border-sky-400/40 text-sky-200 shadow-lg transition-all"
+            title="Toggle Filed Route Waypoints">
+            Fixes
+          </button>
+          <button id="btnToggleLandmarks" onclick="toggleLandmarks()"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-semibold backdrop-blur-md border shadow-lg transition-all theme-btn-active flex items-center gap-1"
+            title="Toggle Scenic & Quirky Window-Seat Landmarks">
+            <span>📍</span> Landmarks
+          </button>
+          <button id="btnToggleTraffic" onclick="toggleTrafficLayer()"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-sky-500/20 backdrop-blur-md border border-sky-400/40 text-sky-200 shadow-lg transition-all"
+            title="Toggle Nearby Airport Traffic">
+            Traffic
+          </button>
+          <button id="btnCycleMapStyle" onclick="cycleBaseMap()"
+            class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-300 hover:text-white shadow-lg transition-all"
+            title="Cycle Map Style (Zero API Keys)">
+            ATC Vector
+          </button>
+        </div>
+      </div>
+
+      <!-- Floating Bottom-Left HUD: Live Overflight & Runway Timeline Scrubber Bar -->
+      <div class="absolute bottom-3 left-3 right-3 z-20 pointer-events-none flex justify-center">
+        <div class="pointer-events-auto w-full max-w-2xl bg-radar-panel/94 backdrop-blur-md border border-radar-border rounded-2xl p-3 shadow-2xl">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span id="hudLocationBadge" class="px-2 py-0.5 rounded airport-sign-dark text-[11px] truncate">
+                LOCATING...
+              </span>
+              <span id="hudPhaseText" class="font-signage uppercase tracking-wider text-sm font-bold text-slate-100 truncate">Calculating flight phase...</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button id="btnPlaySim" onclick="toggleTimePlay()"
+                class="px-2 py-1 rounded-lg text-[11px] font-board font-semibold bg-radar-card hover:bg-slate-800 border border-radar-border text-slate-200 transition-all">
+                ▶ PREVIEW 60×
+              </button>
+              <button id="btnSnapLive" onclick="snapToRealTime()"
+                class="px-2 py-1 rounded-lg text-[11px] font-board font-semibold bg-sky-500/20 border border-sky-400/40 text-sky-300 transition-all">
+                ● LIVE CLOCK
+              </button>
+            </div>
+          </div>
+
+          <!-- Interactive Runway Timeline Scrubber -->
+          <div class="flex items-center gap-2.5">
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="airport-sign px-1.5 py-0.5 rounded text-[11px] leading-none">PHX</span>
+              <span class="runway-piano hidden sm:inline-block" aria-hidden="true"></span>
+            </div>
+            <input id="flightScrubber" type="range" min="0" max="1000" value="0" class="flight-scrubber flex-1" aria-label="Scrub through flight timeline" />
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="runway-piano hidden sm:inline-block" aria-hidden="true"></span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-signage font-extrabold tracking-wider text-[11px] leading-none">IAD</span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] font-board text-slate-400 mt-1.5 uppercase tracking-wide">
+            <span id="hudElapsed">--</span>
+            <span id="hudScrubLabel" class="text-amber-200/90 font-medium">REAL-TIME TERMINAL CLOCK</span>
+            <span id="hudEta">--</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT / BOTTOM: TELEMETRY & AIRPORT OPS SIDEBAR -->
+    <aside class="w-full lg:w-[400px] xl:w-[430px] bg-radar-panel border-t lg:border-t-0 lg:border-l border-radar-border flex flex-col min-h-0 max-h-[54vh] lg:max-h-none shrink-0">
+
+      <!-- Sidebar Terminal Wayfinding Tab Bar -->
+      <div class="grid grid-cols-3 gap-1 p-2 bg-radar-bg/80 border-b border-radar-border shrink-0">
+        <button id="tabBtnTelemetry" onclick="switchSidebarTab('telemetry')"
+          class="py-2 px-2 rounded-xl font-signage uppercase tracking-wider text-sm font-bold border transition-all theme-btn-active">
+          Flight Board
+        </button>
+        <button id="tabBtnAirports" onclick="switchSidebarTab('airports')"
+          class="py-2 px-2 rounded-xl font-signage uppercase tracking-wider text-sm font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition-all">
+          Terminals &amp; WX
+        </button>
+        <button id="tabBtnJourney" onclick="switchSidebarTab('journey')"
+          class="py-2 px-2 rounded-xl font-signage uppercase tracking-wider text-sm font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition-all">
+          Lounge &amp; Sights
+        </button>
+      </div>
+
+      <!-- Scrollable Tab Content Container -->
+      <div class="flex-1 overflow-y-auto p-3.5 space-y-3.5 min-h-0">
+
+        <!-- ================= TAB 1: FLIGHT BOARD & TELEMETRY ================= -->
+        <div id="tabPanelTelemetry" class="space-y-3.5">
+
+          <!-- Inbound Aircraft Banner (Shown when tracking UAL709) -->
+          <div id="inboundBanner" class="hidden rounded-2xl bg-amber-500/10 border border-amber-400/35 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="airport-sign px-1.5 py-0.5 rounded text-[10px] leading-none">INBOUND</span>
+                  <span class="font-signage uppercase tracking-wider text-xs font-bold text-amber-200">Incoming Plane (UAL709)</span>
+                </div>
+                <p class="text-[11px] font-board text-slate-300 mt-1">
+                  Arriving at PHX Gate E9 before turning around as UAL1017.
+                </p>
+              </div>
+              <a href="https://www.flightaware.com/live/flight/id/UAL709-1798213332-fa-6572p%3a0" target="_blank" rel="noopener"
+                class="shrink-0 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[11px] font-signage uppercase tracking-wider font-bold text-amber-200">
+                FlightAware ↗
+              </a>
+            </div>
+          </div>
+
+          <!-- 4-Card Solari Split-Flap Telemetry Departure Board -->
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="split-flap-box p-3">
+              <div class="flex items-center justify-between text-[10px] font-signage uppercase tracking-widest text-amber-400/90">
+                <span>ALTITUDE</span>
+                <span class="text-slate-500">FT</span>
+              </div>
+              <div id="valAlt" class="split-flap-val text-2xl font-bold text-amber-100 mt-0.5">--</div>
+              <div id="valAltSub" class="font-board text-[11px] text-sky-400 mt-1">FILED FL290</div>
+            </div>
+            <div class="split-flap-box p-3">
+              <div class="flex items-center justify-between text-[10px] font-signage uppercase tracking-widest text-amber-400/90">
+                <span>GROUNDSPEED</span>
+                <span class="text-slate-500">GS</span>
+              </div>
+              <div id="valSpeed" class="split-flap-val text-2xl font-bold text-amber-100 mt-0.5">--</div>
+              <div id="valSpeedSub" class="font-board text-[11px] text-emerald-400 mt-1">FILED 539 MPH</div>
+            </div>
+            <div class="split-flap-box p-3">
+              <div class="flex items-center justify-between text-[10px] font-signage uppercase tracking-widest text-amber-400/90">
+                <span>HEADING / TRK</span>
+                <span class="text-slate-500">DEG</span>
+              </div>
+              <div id="valHeading" class="split-flap-val text-2xl font-bold text-amber-100 mt-0.5">--°</div>
+              <div id="valCoords" class="font-board text-[11px] text-slate-400 mt-1 truncate">--, --</div>
+            </div>
+            <div class="split-flap-box p-3">
+              <div class="flex items-center justify-between text-[10px] font-signage uppercase tracking-widest text-amber-400/90">
+                <span>DIST TO GATE</span>
+                <span class="text-slate-500">MI</span>
+              </div>
+              <div id="valDistRem" class="split-flap-val text-2xl font-bold text-amber-100 mt-0.5">-- mi</div>
+              <div id="valDistFlown" class="font-board text-[11px] text-slate-400 mt-1">0 mi flown</div>
+            </div>
+          </div>
+
+          <!-- Skydrinking Status & Next Window-Seat Landmark Spotlight -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5 relative overflow-hidden">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-xs font-signage uppercase tracking-widest text-slate-300 font-bold">🍸 Beverage Cart &amp; Window View</span>
+              <span id="drinkStatusBadge" class="px-2 py-0.5 rounded text-[10px] font-board font-bold border theme-badge uppercase">
+                PRE-FLIGHT LOUNGE
+              </span>
+            </div>
+            <div id="nextLandmarkCard" onclick="zoomToNextLandmark()" class="cursor-pointer rounded-xl bg-radar-bg/85 hover:bg-slate-900 border border-radar-border p-2.5 transition-all flex items-start gap-2.5">
+              <div id="nextLandmarkEmoji" class="text-2xl leading-none mt-0.5">🏜️</div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-2">
+                  <span id="nextLandmarkTitle" class="text-xs font-bold text-white truncate">Superstition Mountains, AZ</span>
+                  <span id="nextLandmarkSide" class="shrink-0 text-[10px] font-signage tracking-wider font-bold px-1.5 py-0.5 rounded airport-sign">RIGHT SEAT</span>
+                </div>
+                <p id="nextLandmarkVibe" class="text-[11px] text-slate-400 mt-0.5 leading-snug">Climbout views + first mini bottle cracked.</p>
+                <div id="nextLandmarkDist" class="text-[10px] font-board theme-text mt-1">Click to zoom on radar ↗</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Vertical Altitude Profile Graph (SVG) -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-xs font-signage uppercase tracking-widest text-slate-300 font-bold">Vertical Flight Profile (FL290)</span>
+              <span id="valVerticalRate" class="text-[11px] font-board theme-text">Level</span>
+            </div>
+            <div class="relative rounded-xl bg-radar-bg/85 border border-radar-border/80 px-2.5 pt-2 pb-1.5">
+              <svg viewBox="0 0 360 88" class="w-full h-24 overflow-visible" role="img" aria-label="Vertical altitude flight profile">
+                <defs>
+                  <linearGradient id="profFillGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop id="profGradStop1" offset="0%" stop-color="#f472b6" stop-opacity="0.32" />
+                    <stop id="profGradStop2" offset="100%" stop-color="#f472b6" stop-opacity="0.02" />
+                  </linearGradient>
+                </defs>
+                <!-- Altitude Reference Gridlines -->
+                <line x1="0" y1="14" x2="360" y2="14" stroke="#1e2d4a" stroke-width="1" stroke-dasharray="3 4" />
+                <line x1="0" y1="47" x2="360" y2="47" stroke="#1e2d4a" stroke-width="1" stroke-dasharray="3 4" />
+                <line x1="0" y1="80" x2="360" y2="80" stroke="#243554" stroke-width="1" />
+                <text x="4" y="11" fill="#64748b" font-size="9" font-family="Share Tech Mono, monospace">29,000 FT</text>
+                <text x="4" y="44" fill="#64748b" font-size="9" font-family="Share Tech Mono, monospace">15,000 FT</text>
+
+                <!-- Planned & Flown Profile Paths -->
+                <path id="profArea" d="" fill="url(#profFillGrad)" />
+                <path id="profLine" d="" fill="none" stroke="#f472b6" stroke-width="1.75" stroke-dasharray="4 4" opacity="0.7" />
+                <path id="profFlownLine" d="" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" />
+
+                <!-- Current Aircraft Position Marker -->
+                <circle id="profPlaneDot" cx="0" cy="80" r="4.5" fill="#ffffff" stroke="#f472b6" stroke-width="2.5" />
+              </svg>
+              <div class="flex items-center justify-between text-[10px] font-board text-slate-400 mt-0.5">
+                <span class="text-amber-300">PHX (1,135 FT)</span>
+                <span class="text-slate-500">CRUISE FL290</span>
+                <span class="text-emerald-300">IAD (313 FT)</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Perforated Airport Boarding Pass Card -->
+          <div class="boarding-pass p-3.5 overflow-hidden">
+            <div class="flex items-center justify-between mb-2.5">
+              <div class="flex items-center gap-2">
+                <span class="airport-sign px-2 py-0.5 rounded text-[11px]">BOARDING PASS</span>
+                <span class="font-signage uppercase tracking-widest text-xs font-bold text-slate-300">CLASS: SKYDRINK</span>
+              </div>
+              <span class="text-[11px] font-board text-amber-300">4H 12M BLOCK</span>
+            </div>
+
+            <!-- Big Airport Code Origin -> Destination Strip -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="split-flap-box p-2.5">
+                <div class="flex items-center justify-between">
+                  <span class="font-signage font-extrabold text-2xl tracking-wider text-white leading-none">PHX</span>
+                  <span class="airport-sign px-1.5 py-0.5 rounded text-[10px] leading-none">GATE E9</span>
+                </div>
+                <div class="text-[10px] font-signage uppercase tracking-wider text-slate-400 truncate mt-1">Phoenix Sky Harbor</div>
+                <div class="font-board text-xs text-amber-200 mt-1">14:35 MST <span class="text-slate-500">BOARD</span></div>
+                <div class="font-board text-[11px] text-slate-400">14:45 MST <span class="text-slate-500">DEP</span></div>
+              </div>
+              <div class="split-flap-box p-2.5">
+                <div class="flex items-center justify-between">
+                  <span class="font-signage font-extrabold text-2xl tracking-wider text-emerald-300 leading-none">IAD</span>
+                  <span class="px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-signage font-extrabold tracking-wider text-[10px] leading-none">GATE D24</span>
+                </div>
+                <div class="text-[10px] font-signage uppercase tracking-wider text-slate-400 truncate mt-1">Washington Dulles</div>
+                <div class="font-board text-xs text-emerald-200 mt-1">20:32 EST <span class="text-slate-500">LAND</span></div>
+                <div class="font-board text-[11px] text-slate-400">20:47 EST <span class="text-slate-500">GATE</span></div>
+              </div>
+            </div>
+
+            <!-- Boarding Pass Stub Metadata -->
+            <div class="grid grid-cols-3 gap-2 mt-2.5 text-center">
+              <div class="bg-radar-bg/70 rounded-lg py-1.5 px-1 border border-radar-border/80">
+                <div class="text-[9px] font-signage uppercase tracking-widest text-slate-500">GROUP</div>
+                <div class="font-board text-xs text-amber-300 font-bold">NERD 1</div>
+              </div>
+              <div class="bg-radar-bg/70 rounded-lg py-1.5 px-1 border border-radar-border/80">
+                <div class="text-[9px] font-signage uppercase tracking-widest text-slate-500">VOUCHERS</div>
+                <div class="font-board text-xs text-pink-300 font-bold">UNLIMITED</div>
+              </div>
+              <div class="bg-radar-bg/70 rounded-lg py-1.5 px-1 border border-radar-border/80">
+                <div class="text-[9px] font-signage uppercase tracking-widest text-slate-500">EQUIPMENT</div>
+                <div class="font-board text-xs text-sky-300 font-bold">B737-900</div>
+              </div>
+            </div>
+
+            <!-- Perforated Tear Line -->
+            <div class="boarding-pass-divider"></div>
+
+            <!-- Transponder, Filed ATC Route & Barcode -->
+            <div class="space-y-1.5 text-xs">
+              <div class="flex justify-between font-board text-[11px]">
+                <span class="text-slate-400">WASM ENGINE</span>
+                <span id="valWasmEngine" class="text-orange-300">Loading Rust/WASM...</span>
+              </div>
+              <div class="flex justify-between font-board text-[11px]">
+                <span class="text-slate-400">SQUAWK / ICAO HEX</span>
+                <span id="valTransponder" class="text-amber-200">Schedule Mode</span>
+              </div>
+              <div class="flex justify-between font-board text-[11px]">
+                <span class="text-slate-400">LAST TELEMETRY SYNC</span>
+                <span id="valLastSync" class="text-slate-300">--</span>
+              </div>
+              <div class="pt-1">
+                <div class="text-[10px] font-signage uppercase tracking-widest text-slate-500 mb-1">Filed ATC Flight Plan Route</div>
+                <div class="font-board text-[10px] leading-relaxed text-slate-300 bg-radar-bg/80 p-2 rounded-lg border border-radar-border/70 break-words">
+                  BROAK1 MAXXO CNX KA30Y LIONS KF33E CACAL KM36K OMDUE KM39O SWAPP HVQ GIBBZ6
+                </div>
+              </div>
+              <div class="pt-2">
+                <div class="pass-barcode" aria-hidden="true"></div>
+                <div class="flex justify-between text-[9px] font-board text-slate-500 mt-1 tracking-widest">
+                  <span>UAL1017 // PHX-IAD</span>
+                  <span>GET IN NERD, WE'RE SKYDRINKING</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= TAB 2: AIRPORTS, LIVE WEATHER & TRAFFIC ================= -->
+        <div id="tabPanelAirports" class="hidden space-y-3.5">
+
+          <!-- KPHX Weather & Ops Card -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="flex items-center justify-between mb-2.5">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="airport-sign px-2 py-0.5 rounded text-sm leading-none">KPHX</span>
+                  <span id="wxPhxCat" class="px-2 py-0.5 rounded-md text-[10px] font-board font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">VFR</span>
+                </div>
+                <div class="text-xs font-signage uppercase tracking-wider text-slate-300 mt-1">Phoenix Sky Harbor Intl • Elev 1,135 ft</div>
+              </div>
+              <button onclick="focusCamera('phx')" class="px-2.5 py-1 rounded-lg bg-radar-bg border border-radar-border hover:border-amber-400/50 text-xs font-signage uppercase tracking-wider font-bold text-amber-300">
+                Zoom PHX ↗
+              </button>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 mb-2.5">
+              <div class="split-flap-box p-2">
+                <div class="text-[10px] text-amber-400/80 font-signage tracking-widest">TEMP</div>
+                <div id="wxPhxTemp" class="font-board text-sm font-bold text-amber-100 mt-0.5">--°F</div>
+              </div>
+              <div class="split-flap-box p-2">
+                <div class="text-[10px] text-amber-400/80 font-signage tracking-widest">WIND</div>
+                <div id="wxPhxWind" class="font-board text-sm font-bold text-amber-100 mt-0.5">-- kt</div>
+              </div>
+              <div class="split-flap-box p-2">
+                <div class="text-[10px] text-amber-400/80 font-signage tracking-widest">VIS / BARO</div>
+                <div id="wxPhxBaro" class="font-board text-xs font-bold text-amber-100 mt-1">--</div>
+              </div>
+            </div>
+            <div class="text-xs text-slate-300 flex items-center justify-between">
+              <span id="wxPhxCond">Fetching live NWS observation...</span>
+              <a href="https://www.liveatc.net/search/?icao=KPHX" target="_blank" rel="noopener" class="text-amber-300 hover:underline font-board text-[11px]">🎧 LIVE ATC</a>
+            </div>
+            <div class="mt-2 pt-2 border-t border-radar-border/70 text-[11px] font-board text-slate-400 flex justify-between items-center">
+              <span>RWY: 08/26, 07L/25R, 07R/25L</span>
+              <span class="airport-sign px-1.5 py-0.5 rounded text-[10px] leading-none">TERM 4 • E9</span>
+            </div>
+          </div>
+
+          <!-- KIAD Weather & Ops Card -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="flex items-center justify-between mb-2.5">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded bg-emerald-400 text-slate-950 font-signage font-extrabold tracking-wider text-sm leading-none">KIAD</span>
+                  <span id="wxIadCat" class="px-2 py-0.5 rounded-md text-[10px] font-board font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">VFR</span>
+                </div>
+                <div class="text-xs font-signage uppercase tracking-wider text-slate-300 mt-1">Washington Dulles Intl • Elev 313 ft</div>
+              </div>
+              <button onclick="focusCamera('iad')" class="px-2.5 py-1 rounded-lg bg-radar-bg border border-radar-border hover:border-emerald-400/50 text-xs font-signage uppercase tracking-wider font-bold text-emerald-300">
+                Zoom IAD ↗
+              </button>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 mb-2.5">
+              <div class="split-flap-box p-2">
+                <div class="text-[10px] text-emerald-400/80 font-signage tracking-widest">TEMP</div>
+                <div id="wxIadTemp" class="font-board text-sm font-bold text-emerald-100 mt-0.5">--°F</div>
+              </div>
+              <div class="split-flap-box p-2">
+                <div class="text-[10px] text-emerald-400/80 font-signage tracking-widest">WIND</div>
+                <div id="wxIadWind" class="font-board text-sm font-bold text-emerald-100 mt-0.5">-- kt</div>
+              </div>
+              <div class="split-flap-box p-2">
+                <div class="text-[10px] text-emerald-400/80 font-signage tracking-widest">VIS / BARO</div>
+                <div id="wxIadBaro" class="font-board text-xs font-bold text-emerald-100 mt-1">--</div>
+              </div>
+            </div>
+            <div class="text-xs text-slate-300 flex items-center justify-between">
+              <span id="wxIadCond">Fetching live NWS observation...</span>
+              <a href="https://www.liveatc.net/search/?icao=KIAD" target="_blank" rel="noopener" class="text-emerald-300 hover:underline font-board text-[11px]">🎧 LIVE ATC</a>
+            </div>
+            <div class="mt-2 pt-2 border-t border-radar-border/70 text-[11px] font-board text-slate-400 flex justify-between items-center">
+              <span>RWY: 01R/19L, 01C/19C, 12/30</span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-400/20 border border-emerald-400/40 text-emerald-300 font-signage font-bold tracking-wider text-[10px] leading-none">CONC D • D24</span>
+            </div>
+          </div>
+
+          <!-- Nearby Airport Traffic Feed Card -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Nearby Airspace (PHX &amp; IAD)</span>
+              <span id="trafficModeBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                AMBIENT SIM
+              </span>
+            </div>
+            <p id="trafficSummaryText" class="text-xs text-slate-400 mb-2.5 leading-relaxed">
+              Showing simulated local arrivals/departures around PHX &amp; IAD. Connect a free ADS-B proxy in <strong>Live Feed</strong> to plot real transponder traffic.
+            </p>
+            <div id="nearbyTrafficList" class="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= TAB 3: BUDDY'S DAY TIMELINE & SPOTTER TOOLS ================= -->
+        <div id="tabPanelJourney" class="hidden space-y-3.5">
+
+          <!-- Route Landmarks Window-Seat Guide -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="flex items-center justify-between mb-2.5">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-slate-400">📍 Corridor Landmarks (Click to Fly To)</span>
+              <span class="text-[10px] font-mono theme-text">10 Stops</span>
+            </div>
+            <div id="landmarksList" class="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+
+          <!-- Buddy's Day Milestone Checklist -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-slate-400">🍸 Skydrinking Itinerary — Timeline</span>
+              <span id="journeyPercent" class="font-mono text-xs font-bold theme-text">0%</span>
+            </div>
+            <ol id="journeyTimeline" class="relative border-l border-radar-border ml-2.5 space-y-3.5">
+              <!-- Rendered dynamically -->
+            </ol>
+          </div>
+
+          <!-- External Live Radar & Spotter Quick Links -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-2.5">Live Spotter &amp; Radar Deep Links</div>
+            <div class="grid grid-cols-1 gap-2">
+              <a id="linkFlightAware" href="https://www.flightaware.com/live/flight/UAL1017" target="_blank" rel="noopener"
+                class="flex items-center justify-between px-3 py-2 rounded-xl bg-radar-bg hover:bg-slate-800 border border-radar-border hover:border-sky-400/50 transition-all">
+                <span id="linkFlightAwareText" class="text-xs font-medium text-slate-200">FlightAware — UAL1017 Live Status</span>
+                <span class="font-mono text-xs text-sky-400">↗</span>
+              </a>
+              <a href="https://www.flightaware.com/live/flight/id/UAL709-1798213332-fa-6572p%3a0" target="_blank" rel="noopener"
+                class="flex items-center justify-between px-3 py-2 rounded-xl bg-radar-bg hover:bg-slate-800 border border-radar-border hover:border-amber-400/50 transition-all">
+                <span class="text-xs font-medium text-slate-200">FlightAware — Inbound Plane (UAL709)</span>
+                <span class="font-mono text-xs text-amber-400">↗</span>
+              </a>
+              <a href="https://globe.adsb.lol/" target="_blank" rel="noopener"
+                class="flex items-center justify-between px-3 py-2 rounded-xl bg-radar-bg hover:bg-slate-800 border border-radar-border hover:border-emerald-400/50 transition-all">
+                <span id="linkAdsbLolText" class="text-xs font-medium text-slate-200">adsb.lol Unfiltered Radar (Search UAL1017)</span>
+                <span class="font-mono text-xs text-emerald-400">↗</span>
+              </a>
+              <a id="linkFr24" href="https://www.flightradar24.com/data/flights/ua1017" target="_blank" rel="noopener"
+                class="flex items-center justify-between px-3 py-2 rounded-xl bg-radar-bg hover:bg-slate-800 border border-radar-border hover:border-sky-400/50 transition-all">
+                <span id="linkFr24Text" class="text-xs font-medium text-slate-200">Flightradar24 — UAL1017</span>
+                <span class="font-mono text-xs text-sky-400">↗</span>
+              </a>
+            </div>
+          </div>
+
+          <!-- Aircraft Quick Facts -->
+          <div class="rounded-2xl bg-radar-card border border-radar-border p-3.5">
+            <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-2">Aircraft Spec Sheet</div>
+            <div class="grid grid-cols-2 gap-y-1.5 text-xs">
+              <span class="text-slate-400">Type</span><span class="font-mono text-right text-slate-200">Boeing 737-900 (B739)</span>
+              <span class="text-slate-400">Operator</span><span class="font-mono text-right text-slate-200">United Airlines</span>
+              <span class="text-slate-400">Cruise Ceiling</span><span class="font-mono text-right text-slate-200">41,000 ft (Filed FL290)</span>
+              <span class="text-slate-400">Engines</span><span class="font-mono text-right text-slate-200">2× CFM56-7B</span>
+              <span class="text-slate-400">Wingspan</span><span class="font-mono text-right text-slate-200">117 ft 5 in</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ==================== LIVE FEED & ADS-B SETTINGS MODAL ==================== -->
+  <div id="settingsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div class="w-full max-w-lg rounded-2xl bg-radar-panel border border-radar-border shadow-2xl overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-3.5 border-b border-radar-border bg-radar-bg/60">
+        <h2 class="font-bold text-sm text-white flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          Live ADS-B Transponder Feed Settings
+        </h2>
+        <button onclick="closeSettingsModal()" class="text-slate-400 hover:text-white p-1 rounded-lg">✕</button>
+      </div>
+
+      <div class="p-5 space-y-4 max-h-[75vh] overflow-y-auto text-xs">
+        <div>
+          <label class="block font-mono text-[11px] uppercase tracking-wider text-slate-400 mb-1.5">Active ICAO Callsign</label>
+          <div class="flex gap-2">
+            <input id="inputCallsign" type="text" value="UAL1017"
+              class="flex-1 px-3 py-2 rounded-xl bg-radar-bg border border-radar-border text-white font-mono focus:outline-none focus:border-sky-400" />
+            <button onclick="document.getElementById('inputCallsign').value='UAL1017'" class="px-2.5 py-2 rounded-xl bg-radar-card border border-radar-border text-slate-300 hover:text-white font-mono">UAL1017</button>
+            <button onclick="document.getElementById('inputCallsign').value='UAL709'" class="px-2.5 py-2 rounded-xl bg-radar-card border border-radar-border text-amber-300 hover:text-amber-200 font-mono">UAL709</button>
+          </div>
+        </div>
+
+        <!-- Option 1: Direct OpenSky -->
+        <div class="rounded-xl bg-radar-card border border-radar-border p-3.5">
+          <div class="flex items-center justify-between mb-1">
+            <span class="font-semibold text-slate-100">1. Direct OpenSky Network (No Proxy Needed)</span>
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input id="chkOpenSky" type="checkbox" checked class="accent-sky-400 w-4 h-4 rounded" />
+              <span class="text-sky-300 font-mono">Auto-Try</span>
+            </label>
+          </div>
+          <p class="text-slate-400 leading-relaxed">
+            Automatically checks OpenSky's public ADS-B feed when the plane is airborne. If rate-limited or not yet transmitting, gracefully falls back to the real-time filed route tracker.
+          </p>
+        </div>
+
+        <!-- Option 2: Cloudflare Worker CORS Proxy for adsb.lol -->
+        <div class="rounded-xl bg-radar-card border border-radar-border p-3.5 space-y-2.5">
+          <div class="font-semibold text-slate-100">2. Cloudflare Worker Proxy for <span class="font-mono text-emerald-400">api.adsb.lol</span> (Best Live Radar)</div>
+          <p class="text-slate-400 leading-relaxed">
+            Unlocks 10-second live ADS-B updates + real 30 NM nearby traffic around PHX &amp; IAD without browser CORS blocks.
+          </p>
+          <input id="inputProxyUrl" type="url" placeholder="https://your-worker.your-subdomain.workers.dev"
+            class="w-full px-3 py-2 rounded-xl bg-radar-bg border border-radar-border text-white font-mono focus:outline-none focus:border-emerald-400" />
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] text-slate-500">Need the 15-line Worker code?</span>
+            <button onclick="copyWorkerSnippet()" class="px-2.5 py-1 rounded-lg bg-radar-bg border border-radar-border hover:border-sky-400/50 text-sky-300 font-mono text-[11px]">
+              Copy Cloudflare Worker JS
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-5 py-3.5 border-t border-radar-border bg-radar-bg/60 flex items-center justify-end gap-2">
+        <button onclick="closeSettingsModal()" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-white">Cancel</button>
+        <button onclick="saveFeedSettings()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 transition-all">
+          Save &amp; Poll Live
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST NOTIFICATION CONTAINER ==================== -->
+  <div id="toastBox" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 transition-all duration-300">
+    <div id="toastMessage" class="px-4 py-2 rounded-xl bg-radar-panel/95 border border-sky-400/50 text-xs font-medium text-sky-200 shadow-2xl backdrop-blur-md">
+      Notification
+    </div>
+  </div>
+
+  <!-- ==================== APPLICATION LOGIC ==================== -->
+  <script defer src="./app.js?v=2"></script>
+</body>
+</html>
