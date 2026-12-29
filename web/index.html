@@ -429,25 +429,37 @@
       <span id="wasmStatusBadge" title="Loading Rust/WASM core..." class="hidden sm:inline-flex items-center text-[11px] opacity-80 shrink-0" aria-label="Rust/WASM powered">🦀</span>
     </button>
 
-    <!-- Right: 3 Coherent Collapsible Drawers + Board Toggle -->
+    <!-- Right: Coherent Collapsible Drawers + Quick Live Pilot PA + Board Toggle -->
     <nav class="flex items-center gap-1.5 shrink-0" aria-label="Radar controls">
       <button id="btnOpenFlight" type="button" aria-expanded="false" onclick="toggleDrawer('flight')"
-        class="cmd-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
+        class="cmd-btn inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
         <span aria-hidden="true">✈</span>
         <span class="hidden sm:inline">Flight</span>
       </button>
       <button id="btnOpenMap" type="button" aria-expanded="false" onclick="toggleDrawer('map')"
-        class="cmd-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
+        class="cmd-btn inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
         <span aria-hidden="true">🗺</span>
         <span class="hidden sm:inline">Map</span>
       </button>
+      <button id="btnQuickPa" type="button" onclick="triggerPaAnnouncement()"
+        title="Live AI Pilot PA Brief"
+        class="cmd-btn inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
+        <span id="quickPaIcon" aria-hidden="true">🔔</span>
+        <span class="hidden md:inline">PA</span>
+      </button>
+      <button id="btnOpenChat" type="button" aria-expanded="false" onclick="toggleDrawer('chat')"
+        class="cmd-btn relative inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
+        <span aria-hidden="true">💬</span>
+        <span class="hidden sm:inline">Chat</span>
+        <span id="chatUnreadDot" class="hidden absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-pink-400 ring-2 ring-radar-panel"></span>
+      </button>
       <button id="btnOpenVibes" type="button" aria-expanded="false" onclick="toggleDrawer('vibes')"
-        class="cmd-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
+        class="cmd-btn inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
         <span aria-hidden="true">✨</span>
         <span class="hidden sm:inline">vibes, bro</span>
       </button>
       <button id="btnToggleBoard" type="button" aria-expanded="true" onclick="toggleBoardPanel()"
-        class="cmd-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
+        class="cmd-btn inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
         <span aria-hidden="true">◧</span>
         <span class="hidden sm:inline">Board</span>
       </button>
@@ -590,7 +602,50 @@
       </div>
     </div>
 
-    <!-- ===== DRAWER: vibes, bro (THEMES, PA CHIME/TTS, CLOCKS, SHARE) ===== -->
+    <!-- ===== DRAWER: CABIN SHOUTBOX (NO CREDENTIALS, PER-FLIGHT ROOM) ===== -->
+    <div id="drawerChat" data-drawer="chat" class="hud-drawer hidden absolute top-[calc(100%+6px)] right-3 sm:right-4 left-3 sm:left-auto sm:w-[350px] rounded-2xl p-4 z-50 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-100">Cabin Shoutbox</h2>
+          <span id="chatRoomBadge" class="px-1.5 py-0.5 rounded font-board text-[10px] border theme-badge shrink-0">UAL1017</span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="chatSyncStatus" class="text-[10px] font-board text-slate-400">Live</span>
+          <button type="button" onclick="closeAllDrawers()" class="cmd-btn w-7 h-7 rounded-lg text-xs">✕</button>
+        </div>
+      </div>
+
+      <!-- Nickname Bar (zero accounts, stored locally) -->
+      <div id="chatNickRow" class="flex items-center gap-1.5">
+        <input id="chatNickInput" type="text" maxlength="20" autocomplete="nickname"
+          placeholder="Pick a nickname..."
+          class="hud-input font-sans text-xs flex-1" />
+        <button type="button" onclick="saveChatNickFromInput()"
+          class="cmd-btn px-3 py-1.5 rounded-xl text-[11px] font-semibold shrink-0">Set</button>
+      </div>
+      <div id="chatNickChipRow" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-radar-bg border border-radar-border text-[11px]">
+        <span class="text-slate-400 truncate">Chatting as <strong id="chatNickLabel" class="text-slate-100"></strong></span>
+        <button type="button" onclick="editChatNick()" class="text-[10px] font-board theme-text hover:underline shrink-0">change</button>
+      </div>
+
+      <!-- Message Stream -->
+      <div id="chatMessages" class="h-56 overflow-y-auto rounded-xl bg-radar-bg/90 border border-radar-border p-2.5 space-y-2 text-xs">
+        <div class="text-[11px] text-slate-500 text-center py-6">Loading cabin chat...</div>
+      </div>
+
+      <!-- Composer -->
+      <form id="chatForm" onsubmit="handleChatSubmit(event)" class="flex items-center gap-1.5">
+        <input id="chatTextInput" type="text" maxlength="240" autocomplete="off"
+          placeholder="Say hi to the cabin..."
+          class="hud-input text-xs flex-1" />
+        <button id="chatSendBtn" type="submit"
+          class="px-3 py-2 rounded-xl text-xs font-bold border theme-btn-active hover:brightness-110 shrink-0">
+          Send
+        </button>
+      </form>
+    </div>
+
+    <!-- ===== DRAWER: vibes, bro (THEMES, LIVE PILOT PA, CLOCKS, SHARE) ===== -->
     <div id="drawerVibes" data-drawer="vibes" class="hud-drawer hidden absolute top-[calc(100%+6px)] right-3 sm:right-4 left-3 sm:left-auto sm:w-[330px] rounded-2xl p-4 z-50 space-y-3.5">
       <div class="flex items-center justify-between">
         <div>
@@ -616,20 +671,23 @@
         </div>
       </div>
 
-      <!-- Terminal PA Chime + Web Speech TTS -->
+      <!-- Live Pilot PA (Workers AI + Web Speech TTS) -->
       <div class="rounded-xl bg-radar-bg border border-radar-border p-3 space-y-2.5">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-[10px] font-board uppercase tracking-wider text-amber-300">🔔 Terminal PA &amp; Voice</span>
-          <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="text-[10px] font-board uppercase tracking-wider text-amber-300 shrink-0">🔔 Pilot PA</span>
+            <span id="paSourceBadge" class="px-1.5 py-0.5 rounded text-[9px] font-board bg-white/5 border border-radar-border text-slate-300 truncate">LIVE AI</span>
+          </div>
+          <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer shrink-0">
             <input id="chkPaVoice" type="checkbox" checked onchange="togglePaVoice(this.checked)" class="accent-amber-400 w-3.5 h-3.5" />
-            <span>PA Voice (TTS)</span>
+            <span>Voice</span>
           </label>
         </div>
-        <p id="paTickerText" class="text-[11px] font-board text-slate-300 leading-snug">
-          NOW BOARDING GROUP NERD — GET IN NERD, WE'RE SKYDRINKING.
+        <p id="paTickerText" class="text-[11px] font-sans text-slate-200 leading-relaxed">
+          Hit Ding &amp; Announce for a live on-the-fly cockpit brief from the flight deck.
         </p>
         <div class="flex gap-1.5">
-          <button type="button" onclick="triggerPaAnnouncement()" class="flex-1 py-1.5 rounded-lg cmd-btn text-[11px] font-semibold">
+          <button id="btnDrawerPa" type="button" onclick="triggerPaAnnouncement()" class="flex-1 py-1.5 rounded-lg cmd-btn text-[11px] font-semibold">
             🔔 Ding &amp; Announce
           </button>
           <button id="btnMuteAudio" type="button" onclick="toggleMuteAudio()" class="py-1.5 px-2.5 rounded-lg cmd-btn text-[11px] font-board">
@@ -668,11 +726,11 @@
     <section class="relative flex-1 min-h-0 flex flex-col">
       <div id="map" class="w-full h-full z-10"></div>
 
-      <!-- Discreet PA Announcement Pill (auto-appears on chime / status update) -->
-      <div id="paToastBanner" class="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none opacity-0 -translate-y-2 transition-all duration-300 max-w-[90vw] sm:max-w-lg">
-        <div class="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full hud-drawer text-[11px]">
-          <span class="airport-sign px-1.5 py-0.5 rounded text-[9px] leading-none shrink-0">PA</span>
-          <span id="paToastText" class="font-board text-slate-100 truncate">Ready for boarding.</span>
+      <!-- Discreet PA Announcement Pill (auto-appears on chime / live pilot update) -->
+      <div id="paToastBanner" class="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none opacity-0 -translate-y-2 transition-all duration-300 w-[92vw] sm:w-auto sm:max-w-xl">
+        <div class="pointer-events-auto flex items-start gap-2 px-3.5 py-2 rounded-2xl hud-drawer text-[11px]">
+          <span class="airport-sign px-1.5 py-0.5 rounded text-[9px] leading-none shrink-0 mt-0.5">PA</span>
+          <span id="paToastText" class="font-sans text-slate-100 leading-snug line-clamp-3">Ready for boarding.</span>
           <button type="button" onclick="hidePaBanner()" class="text-slate-400 hover:text-white text-xs shrink-0 pl-1" aria-label="Dismiss PA">✕</button>
         </div>
       </div>
@@ -1029,6 +1087,6 @@
     </div>
   </div>
 
-  <script defer src="./app.js?v=3"></script>
+  <script defer src="./app.js?v=3.1"></script>
 </body>
 </html>
