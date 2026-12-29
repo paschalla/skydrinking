@@ -1,8 +1,10 @@
 /**
- * skydrinking.cargoship.lol — Thin JS/Leaflet Shell over Rust/WASM (`skydrinking-core`)
- * All geodesic math, route interpolation, vertical profile SVG generation, schedule/telemetry
- * frames, NWS weather decoding, ADS-B parsing, ambient traffic drift, and callsign sanitization
- * execute inside `skydrinking_core.wasm`.
+ * skydrinking.cargoship.lol v3 — Thin JS/Leaflet Shell over Rust/WASM (`skydrinking-core`)
+ * - Full-width dynamic masthead (device-split: desktop map-hover, mobile scroll/tap)
+ * - 3 coherent collapsible drawers: Flight, Map, "vibes, bro"
+ * - Reusable friend-flight toy via URL query args + Rust/WASM great-circle router
+ * - Built-in Cloudflare Pages `/api/adsb/*` proxy for live CORS-free ADS-B radar
+ * - Auto-PA chime + Web Speech API TTS on status/phase changes
  */
 
 (function () {
@@ -13,11 +15,13 @@
 
   let wasmExports = null;
   let BOOT = null;
+  let TRIP = null;
   let THEMES = {};
-  let AIRPORTS = {};
-  let ROUTE_WAYPOINTS = [];
-  let ROUTE_LANDMARKS = [];
   let PA_ANNOUNCEMENTS = [];
+
+  const isFinePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const isDesktopLayout = () => window.innerWidth >= 1024;
+  const urlParams = new URLSearchParams(window.location.search);
 
   const engineStats = {
     ready: false,
@@ -26,6 +30,11 @@
     wasmBytes: 0,
     lastFrameMs: 0,
     totalFrames: 0,
+    trip: null,
+    mastheadCompact: false,
+    openDrawer: null,
+    adsbSource: 'proxy',
+    paHistory: [],
     bootstrapCounts: {}
   };
   window.__SKYDRINKING_ENGINE__ = engineStats;
@@ -53,6 +62,13 @@
   function wasmBootstrap() {
     wasmExports.wasm_bootstrap_json();
     return readResultJson();
+  }
+
+  function wasmSetTrip(req) {
+    return withUtf8(JSON.stringify(req), (ptr, len) => {
+      wasmExports.wasm_set_trip(ptr, len);
+      return readResultJson();
+    });
   }
 
   function wasmComputeFrame(req) {
@@ -102,8 +118,7 @@
   }
 
   async function loadWasmCore() {
-    const url = './skydrinking_core.wasm?v=2';
-    const resp = await fetch(url);
+    const resp = await fetch('./skydrinking_core.wasm?v=3');
     if (!resp.ok) throw new Error(`Failed to fetch WASM (${resp.status})`);
     const bytes = await resp.arrayBuffer();
     engineStats.wasmBytes = bytes.byteLength;
@@ -111,13 +126,13 @@
     wasmExports = instance.exports;
   }
 
-  // Application UI state
   const state = {
     themeKey: 'skydrink',
     leg: 'outbound',
     callsign: 'UAL1017',
+    useBuiltinProxy: true,
+    useOpenSky: false,
     proxyUrl: '',
-    useOpenSky: true,
     followPlane: false,
     radarVisible: true,
     waypointsVisible: true,
@@ -133,120 +148,274 @@
     liveAdsbData: null,
     liveSource: '',
     simTrafficPhase: 0,
-    currentNextLandmark: null
+    currentNextLandmark: null,
+    mastheadCompact: false,
+    openDrawer: null,
+    boardOpen: isDesktopLayout(),
+    scrubberCollapsed: false,
+    paVoiceEnabled: true,
+    muted: urlParams.get('mute') === '1',
+    userHasInteracted: false,
+    lastPhaseKey: null,
+    lastLiveLocked: false,
+    lastLiveAnnounceMs: 0
   };
 
   const BASE_MAPS = [
-    { id: 'vector', name: 'ATC Vector', url: null, attr: 'Built-In ATC Vector Chart (Rust/WASM)' },
-    { id: 'osm-dark', name: 'Dark OSM', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', attr: '&copy; OpenStreetMap contributors', className: 'dark-osm-tiles' },
+    { id: 'vector', name: 'ATC Vector', url: null, attr: 'Built-In ATC Vector (Rust/WASM)' },
+    { id: 'osm-dark', name: 'Dark OSM', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', attr: '&copy; OpenStreetMap', className: 'dark-osm-tiles' },
     { id: 'satellite', name: 'Satellite', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles &copy; Esri' },
     { id: 'esri-dark', name: 'Esri Dark', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles &copy; Esri' }
   ];
 
   let map, baseTileLayer, vectorBaseGroup, vectorCoastPoly, nexradLayer;
-  let routePlannedLine, routeFlownLine, waypointGroup, landmarkGroup, trafficGroup, planeMarker;
+  let routePlannedLine, routeFlownLine, airportGroup, waypointGroup, landmarkGroup, trafficGroup, planeMarker;
   let lastShareText = '';
   let paIdx = 0;
   let simTimer = null;
   let toastTimeout = null;
+  let paBannerTimeout = null;
 
+  // ==================== MASTHEAD (DEVICE-SPLIT SHRINK) ====================
+  function setMastheadCompact(compact) {
+    state.mastheadCompact = Boolean(compact);
+    engineStats.mastheadCompact = state.mastheadCompact;
+    const el = document.getElementById('heroMasthead');
+    if (el) el.setAttribute('data-compact', state.mastheadCompact ? 'true' : 'false');
+    if (map) {
+      setTimeout(() => map.invalidateSize(), 300);
+    }
+  }
+
+  function toggleMasthead() {
+    setMastheadCompact(!state.mastheadCompact);
+  }
+
+  // ==================== DRAWERS & COLLAPSIBLE PANELS ====================
+  function closeAllDrawers() {
+    state.openDrawer = null;
+    engineStats.openDrawer = null;
+    ['flight', 'map', 'vibes'].forEach((name) => {
+      const cap = name.charAt(0).toUpperCase() + name.slice(1);
+      const panel = document.getElementById(`drawer${cap}`);
+      const btn = document.getElementById(`btnOpen${cap}`);
+      if (panel) panel.classList.add('hidden');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function toggleDrawer(name) {
+    if (state.openDrawer === name) {
+      closeAllDrawers();
+      return;
+    }
+    closeAllDrawers();
+    state.openDrawer = name;
+    engineStats.openDrawer = name;
+    const cap = name.charAt(0).toUpperCase() + name.slice(1);
+    const panel = document.getElementById(`drawer${cap}`);
+    const btn = document.getElementById(`btnOpen${cap}`);
+    if (panel) panel.classList.remove('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+
+  function setBoardOpen(open) {
+    state.boardOpen = Boolean(open);
+    const aside = document.getElementById('telemetrySidebar');
+    const btn = document.getElementById('btnToggleBoard');
+    const chev = document.getElementById('sheetChevron');
+    if (aside) aside.setAttribute('data-open', state.boardOpen ? 'true' : 'false');
+    if (btn) btn.setAttribute('aria-expanded', state.boardOpen ? 'true' : 'false');
+    if (chev) chev.textContent = state.boardOpen ? '▾' : '▴';
+    if (map) setTimeout(() => map.invalidateSize(), 280);
+  }
+
+  function toggleBoardPanel() {
+    setBoardOpen(!state.boardOpen);
+  }
+
+  function toggleScrubber() {
+    state.scrubberCollapsed = !state.scrubberCollapsed;
+    const card = document.getElementById('scrubberCard');
+    const hdr = document.getElementById('scrubberHeaderRow');
+    const meta = document.getElementById('scrubberMetaRow');
+    const btn = document.getElementById('btnCollapseScrubber');
+    if (card) card.setAttribute('data-collapsed', state.scrubberCollapsed ? 'true' : 'false');
+    if (hdr) {
+      if (state.scrubberCollapsed) {
+        hdr.classList.add('mb-0');
+        hdr.classList.remove('mb-2');
+      } else {
+        hdr.classList.remove('mb-0');
+        hdr.classList.add('mb-2');
+      }
+    }
+    if (meta) meta.classList.toggle('hidden', state.scrubberCollapsed);
+    if (btn) btn.textContent = state.scrubberCollapsed ? '▴' : '▾';
+  }
+
+  // ==================== PA CHIME + WEB SPEECH TTS ====================
+  function playTerminalChime() {
+    if (state.muted || !state.userHasInteracted) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const notes = [
+        { freq: 659.25, start: 0.0, dur: 0.45 },
+        { freq: 523.25, start: 0.22, dur: 0.45 },
+        { freq: 783.99, start: 0.46, dur: 0.85 }
+      ];
+      notes.forEach((n) => {
+        const osc = ctx.createOscillator();
+        const harmonic = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        harmonic.type = 'triangle';
+        osc.frequency.setValueAtTime(n.freq, ctx.currentTime + n.start);
+        harmonic.frequency.setValueAtTime(n.freq * 2, ctx.currentTime + n.start);
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime + n.start);
+        gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + n.start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + n.start + n.dur);
+        osc.connect(gain);
+        harmonic.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + n.start);
+        harmonic.start(ctx.currentTime + n.start);
+        osc.stop(ctx.currentTime + n.start + n.dur + 0.05);
+        harmonic.stop(ctx.currentTime + n.start + n.dur + 0.05);
+      });
+    } catch (_e) {
+      // ignore autoplay blocks
+    }
+  }
+
+  function speakPa(text) {
+    if (state.muted || !state.paVoiceEnabled || !state.userHasInteracted) return;
+    if (!('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = 0.96;
+      utter.pitch = 0.94;
+      utter.volume = 0.9;
+      setTimeout(() => {
+        if (!state.muted && state.paVoiceEnabled) {
+          window.speechSynthesis.speak(utter);
+        }
+      }, 480);
+    } catch (_e) {
+      // ignore speech synthesis restrictions
+    }
+  }
+
+  function showPaBanner(text) {
+    const banner = document.getElementById('paToastBanner');
+    const label = document.getElementById('paToastText');
+    if (!banner || !label) return;
+    label.textContent = text;
+    banner.classList.remove('opacity-0', '-translate-y-2');
+    banner.classList.add('opacity-100', 'translate-y-0');
+    clearTimeout(paBannerTimeout);
+    paBannerTimeout = setTimeout(hidePaBanner, 5500);
+  }
+
+  function hidePaBanner() {
+    const banner = document.getElementById('paToastBanner');
+    if (!banner) return;
+    banner.classList.add('opacity-0', '-translate-y-2');
+    banner.classList.remove('opacity-100', 'translate-y-0');
+  }
+
+  function announcePa(message, opts = {}) {
+    if (!message) return;
+    const ticker = document.getElementById('paTickerText');
+    if (ticker) ticker.textContent = message;
+    engineStats.paHistory.push({ ts: Date.now(), text: message });
+    if (engineStats.paHistory.length > 20) engineStats.paHistory.shift();
+    if (opts.banner !== false) showPaBanner(message);
+    if (opts.chime !== false) playTerminalChime();
+    if (opts.speak) speakPa(message);
+  }
+
+  function triggerPaAnnouncement() {
+    state.userHasInteracted = true;
+    if (!PA_ANNOUNCEMENTS.length) return;
+    paIdx = (paIdx + 1) % PA_ANNOUNCEMENTS.length;
+    announcePa(PA_ANNOUNCEMENTS[paIdx], { chime: true, speak: state.paVoiceEnabled, banner: true });
+  }
+
+  function togglePaVoice(enabled) {
+    state.paVoiceEnabled = Boolean(enabled);
+    showToast(state.paVoiceEnabled ? 'PA Voice (TTS) enabled' : 'PA Voice (TTS) off');
+  }
+
+  function toggleMuteAudio() {
+    state.muted = !state.muted;
+    const btn = document.getElementById('btnMuteAudio');
+    if (btn) btn.textContent = state.muted ? '🔇 MUTE' : '🔊 ON';
+    if (state.muted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+    showToast(state.muted ? 'Audio muted' : 'Audio enabled');
+  }
+
+  function showToast(msg) {
+    const box = document.getElementById('toastBox');
+    document.getElementById('toastMessage').textContent = msg;
+    box.classList.remove('opacity-0', 'translate-y-2');
+    box.classList.add('opacity-100', 'translate-y-0');
+    clearTimeout(toastTimeout);
+    toastTimeout = setTimeout(() => {
+      box.classList.add('opacity-0', 'translate-y-2');
+      box.classList.remove('opacity-100', 'translate-y-0');
+    }, 2600);
+  }
+
+  // ==================== MAP & VECTOR LAYERS ====================
   function buildVectorBasemap() {
     vectorBaseGroup = L.layerGroup();
-    const theme = THEMES[state.themeKey];
-
     for (let lat = 25; lat <= 50; lat += 5) {
       L.polyline([[lat, -130], [lat, -65]], {
-        color: '#1e2d4a', weight: 0.7, dashArray: '3 6', opacity: 0.45, interactive: false
+        color: 'rgba(255,255,255,0.05)', weight: 0.7, dashArray: '3 6', interactive: false
       }).addTo(vectorBaseGroup);
     }
     for (let lon = -125; lon <= -65; lon += 5) {
       L.polyline([[22, lon], [52, lon]], {
-        color: '#1e2d4a', weight: 0.7, dashArray: '3 6', opacity: 0.45, interactive: false
+        color: 'rgba(255,255,255,0.05)', weight: 0.7, dashArray: '3 6', interactive: false
       }).addTo(vectorBaseGroup);
     }
-
     vectorCoastPoly = L.polygon(BOOT.usCoastlinePoly, {
-      color: theme.accent,
-      weight: 1.5,
-      opacity: 0.55,
-      fillColor: '#0e192d',
-      fillOpacity: 0.92,
+      color: 'rgba(255,255,255,0.18)',
+      weight: 1.2,
+      fillColor: '#111724',
+      fillOpacity: 0.94,
       interactive: false
     }).addTo(vectorBaseGroup);
 
     BOOT.usWaterPolys.forEach((coords) => {
       L.polygon(coords, {
-        color: '#263a5e', weight: 1, fillColor: '#070d18', fillOpacity: 0.95, interactive: false
+        color: 'rgba(255,255,255,0.08)', weight: 0.8, fillColor: '#0b0e14', fillOpacity: 0.96, interactive: false
       }).addTo(vectorBaseGroup);
     });
-
     L.polyline(BOOT.usStateBorders, {
-      color: '#273c61', weight: 1, opacity: 0.75, interactive: false
+      color: 'rgba(255,255,255,0.09)', weight: 0.9, interactive: false
     }).addTo(vectorBaseGroup);
 
     BOOT.usStateLabels.forEach((lbl) => {
       L.marker([lbl.lat, lbl.lon], {
         interactive: false,
-        icon: L.divIcon({
-          className: 'atc-state-label',
-          html: lbl.code,
-          iconSize: [20, 12],
-          iconAnchor: [10, 6]
-        })
+        icon: L.divIcon({ className: 'atc-state-label', html: lbl.code, iconSize: [20, 12], iconAnchor: [10, 6] })
       }).addTo(vectorBaseGroup);
     });
-
     BOOT.usAviationHubs.forEach((hub) => {
       L.circleMarker([hub.lat, hub.lon], {
-        radius: 2, color: '#475569', fillColor: '#64748b', fillOpacity: 0.8, weight: 1, interactive: false
+        radius: 1.8, color: '#475569', fillColor: '#64748b', fillOpacity: 0.75, weight: 1, interactive: false
       }).addTo(vectorBaseGroup);
-
       L.marker([hub.lat, hub.lon], {
         interactive: false,
-        icon: L.divIcon({
-          className: 'atc-hub-label',
-          html: `<span style="margin-left:5px;">${hub.code}</span>`,
-          iconSize: [28, 10],
-          iconAnchor: [0, 5]
-        })
+        icon: L.divIcon({ className: 'atc-hub-label', html: `<span style="margin-left:5px;">${hub.code}</span>`, iconSize: [28, 10], iconAnchor: [0, 5] })
       }).addTo(vectorBaseGroup);
     });
-
     return vectorBaseGroup;
-  }
-
-  function addAirportMarker(ap, color) {
-    L.circle([ap.lat, ap.lon], {
-      radius: 55560,
-      color,
-      weight: 1,
-      dashArray: '4 6',
-      fillColor: color,
-      fillOpacity: 0.04,
-      interactive: false
-    }).addTo(map);
-
-    const icon = L.divIcon({
-      className: '',
-      html: `
-        <div class="flex items-center gap-1 -translate-x-1/2 -translate-y-1/2">
-          <div class="w-3.5 h-3.5 rounded-full border-2 border-white shadow-lg" style="background:${color}; box-shadow: 0 0 12px ${color};"></div>
-          <span class="px-1.5 py-0.5 rounded bg-[#0c1322]/90 border border-slate-700 font-mono text-[10px] font-bold text-white shadow">${ap.iata}</span>
-        </div>
-      `,
-      iconSize: [0, 0]
-    });
-
-    L.marker([ap.lat, ap.lon], { icon })
-      .bindPopup(`
-        <div class="text-xs space-y-1 min-w-[170px]">
-          <div class="font-mono font-bold text-sm" style="color:${color}">${ap.icao} (${ap.iata})</div>
-          <div class="text-slate-300 font-medium">${ap.name}</div>
-          <div class="text-slate-400 font-mono text-[11px]">${ap.gate}</div>
-          <div class="text-slate-500 font-mono text-[10px]">Elev: ${ap.elevFt.toLocaleString()} ft</div>
-        </div>
-      `)
-      .addTo(map);
   }
 
   function createPlaneIcon(headingDeg, labelText, mode) {
@@ -259,11 +428,11 @@
         <div class="relative flex items-center justify-center" style="width:36px; height:36px;">
           <div class="plane-pulse ${pulseClass}"></div>
           <div style="transform: rotate(${headingDeg}deg); transition: transform 0.6s ease; filter: drop-shadow(0 0 8px ${color});">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="${color}" stroke="#060a12" stroke-width="0.7">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="${color}" stroke="#0b0e14" stroke-width="0.7">
               <path d="M12 2c.7 0 1.3.7 1.4 1.6l.3 5.2 7.3 4.2v2l-7.3-2.2-.2 4.7 2.5 1.8V21l-4-1.2L8 21v-1.7l2.5-1.8-.2-4.7L3 15v-2l7.3-4.2.3-5.2C10.7 2.7 11.3 2 12 2z"/>
             </svg>
           </div>
-          <div class="absolute left-9 top-1/2 -translate-y-1/2 whitespace-nowrap px-2 py-0.5 rounded-md bg-[#0c1322]/92 border text-[10px] font-mono font-bold text-white shadow-lg pointer-events-none"
+          <div class="absolute left-9 top-1/2 -translate-y-1/2 whitespace-nowrap px-2 py-0.5 rounded-md bg-[#111622]/94 border text-[10px] font-mono font-bold text-white shadow-lg pointer-events-none"
                style="border-color: ${color}88;">
             ${labelText}
           </div>
@@ -274,6 +443,40 @@
     });
   }
 
+  function addAirportMarker(ap, color) {
+    L.circle([ap.lat, ap.lon], {
+      radius: 55560,
+      color,
+      weight: 1,
+      dashArray: '4 6',
+      fillColor: color,
+      fillOpacity: 0.04,
+      interactive: false
+    }).addTo(airportGroup);
+
+    const icon = L.divIcon({
+      className: '',
+      html: `
+        <div class="flex items-center gap-1 -translate-x-1/2 -translate-y-1/2">
+          <div class="w-3 h-3 rounded-full border-2 border-white shadow" style="background:${color}; box-shadow: 0 0 10px ${color};"></div>
+          <span class="px-1.5 py-0.5 rounded bg-[#111622]/92 border border-white/15 font-mono text-[10px] font-bold text-white">${ap.iata}</span>
+        </div>
+      `,
+      iconSize: [0, 0]
+    });
+
+    L.marker([ap.lat, ap.lon], { icon })
+      .bindPopup(`
+        <div class="text-xs space-y-1 min-w-[165px]">
+          <div class="font-mono font-bold text-sm" style="color:${color}">${ap.icao} (${ap.iata})</div>
+          <div class="text-slate-200 font-medium">${ap.name}</div>
+          <div class="text-slate-400 font-mono text-[11px]">${ap.gate}</div>
+          <div class="text-slate-500 font-mono text-[10px]">Elev: ${Math.round(ap.elevFt).toLocaleString()} ft</div>
+        </div>
+      `)
+      .addTo(airportGroup);
+  }
+
   function initMap() {
     map = L.map('map', {
       zoomControl: true,
@@ -282,55 +485,32 @@
     }).setView([36.3, -95.2], 5);
 
     buildVectorBasemap().addTo(map);
-    baseTileLayer = null;
-
     nexradLayer = L.tileLayer('https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png', {
-      opacity: 0.42,
-      attribution: 'Built-In ATC Vector (Rust/WASM) • Weather Radar &copy; IEM/NOAA',
+      opacity: 0.36,
+      attribution: 'Built-In ATC Vector (Rust/WASM) • NEXRAD &copy; IEM/NOAA',
       maxZoom: 14
     }).addTo(map);
 
-    const fullRouteCoords = ROUTE_WAYPOINTS.map((w) => [w.lat, w.lon]);
-    routePlannedLine = L.polyline(fullRouteCoords, {
+    routePlannedLine = L.polyline([], {
       color: THEMES[state.themeKey].accent,
-      weight: 2.5,
+      weight: 2.2,
       dashArray: '6 8',
       opacity: 0.65
     }).addTo(map);
 
     routeFlownLine = L.polyline([], {
       color: THEMES[state.themeKey].accent2,
-      weight: 3.5,
+      weight: 3.2,
       opacity: 0.95
     }).addTo(map);
 
-    addAirportMarker(AIRPORTS.PHX, '#38bdf8');
-    addAirportMarker(AIRPORTS.IAD, '#10b981');
-
+    airportGroup = L.layerGroup().addTo(map);
     waypointGroup = L.layerGroup().addTo(map);
-    ROUTE_WAYPOINTS.slice(1, -1).forEach((wp) => {
-      L.circleMarker([wp.lat, wp.lon], {
-        radius: 3.5,
-        color: '#38bdf8',
-        weight: 1.5,
-        fillColor: '#0c1322',
-        fillOpacity: 1
-      })
-        .bindTooltip(`${wp.id} • ${wp.region}`, {
-          direction: 'top',
-          offset: [0, -6],
-          className: 'wp-tooltip'
-        })
-        .addTo(waypointGroup);
-    });
-
     landmarkGroup = L.layerGroup().addTo(map);
-    renderLandmarkPins();
-
     trafficGroup = L.layerGroup().addTo(map);
 
     planeMarker = L.marker(state.planeLatLng, {
-      icon: createPlaneIcon(72, 'UAL1017', 'schedule'),
+      icon: createPlaneIcon(72, state.callsign, 'schedule'),
       zIndexOffset: 1000
     }).addTo(map);
 
@@ -339,25 +519,68 @@
         state.followPlane = false;
         updateFollowButtonUI();
       }
+      if (!isFinePointer) setMastheadCompact(true);
+    });
+    map.on('click', () => {
+      state.userHasInteracted = true;
+      closeAllDrawers();
+      if (!isFinePointer) setMastheadCompact(true);
     });
 
+    // Device-split masthead shrink trigger
+    const mapEl = document.getElementById('map');
+    if (isFinePointer) {
+      mapEl.addEventListener('pointerenter', () => setMastheadCompact(true));
+    } else {
+      mapEl.addEventListener('touchstart', () => setMastheadCompact(true), { passive: true });
+    }
+  }
+
+  function renderTripLayers() {
+    if (!map || !TRIP) return;
+    airportGroup.clearLayers();
+    waypointGroup.clearLayers();
+
+    const fullCoords = TRIP.waypoints.map((w) => [w.lat, w.lon]);
+    routePlannedLine.setLatLngs(fullCoords);
+    routePlannedLine.setStyle({ color: THEMES[state.themeKey].accent });
+    routeFlownLine.setStyle({ color: THEMES[state.themeKey].accent2 });
+
+    addAirportMarker(TRIP.origin, '#38bdf8');
+    addAirportMarker(TRIP.destination, '#34d399');
+
+    TRIP.waypoints.slice(1, -1).forEach((wp) => {
+      L.circleMarker([wp.lat, wp.lon], {
+        radius: 3,
+        color: '#94a3b8',
+        weight: 1.2,
+        fillColor: '#0b0e14',
+        fillOpacity: 1
+      })
+        .bindTooltip(`${wp.id} • ${wp.region}`, { direction: 'top', offset: [0, -6], className: 'wp-tooltip' })
+        .addTo(waypointGroup);
+    });
+
+    renderLandmarkPins();
     setTimeout(() => {
       map.invalidateSize();
-      map.fitBounds(routePlannedLine.getBounds(), { padding: [45, 45] });
-    }, 150);
+      if (fullCoords.length >= 2) {
+        map.fitBounds(routePlannedLine.getBounds(), { padding: [46, 46] });
+      }
+    }, 120);
   }
 
   function renderLandmarkPins() {
-    if (!landmarkGroup) return;
+    if (!landmarkGroup || !TRIP) return;
     landmarkGroup.clearLayers();
     const theme = THEMES[state.themeKey];
 
-    ROUTE_LANDMARKS.forEach((lm) => {
+    TRIP.landmarks.forEach((lm) => {
       const pinIcon = L.divIcon({
         className: '',
         html: `
-          <div class="w-7 h-7 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#0c1322]/92 border flex items-center justify-center text-sm shadow-lg hover:scale-125 transition-transform cursor-pointer"
-               style="border-color: ${theme.accent}; box-shadow: 0 0 10px ${theme.glow};">
+          <div class="w-6 h-6 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#111622]/92 border flex items-center justify-center text-xs shadow hover:scale-125 transition-transform cursor-pointer"
+               style="border-color: ${theme.accentBorder || theme.border};">
             ${lm.emoji}
           </div>
         `,
@@ -365,90 +588,147 @@
       });
 
       L.marker([lm.lat, lm.lon], { icon: pinIcon })
-        .bindTooltip(`${lm.emoji} ${lm.name}`, { direction: 'top', offset: [0, -14], className: 'wp-tooltip' })
+        .bindTooltip(`${lm.emoji} ${lm.name}`, { direction: 'top', offset: [0, -12], className: 'wp-tooltip' })
         .bindPopup(`
-          <div class="text-xs space-y-1.5 max-w-[220px]">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-bold text-white">${lm.emoji} ${lm.name}</span>
-            </div>
-            <div class="inline-block px-1.5 py-0.5 rounded text-[10px] font-mono font-bold" style="background:${theme.soft}; color:${theme.accent}; border: 1px solid ${theme.border};">
-              ${lm.side}
-            </div>
+          <div class="text-xs space-y-1.5 max-w-[210px]">
+            <div class="font-bold text-white">${lm.emoji} ${lm.name}</div>
+            <div class="inline-block px-1.5 py-0.5 rounded text-[9px] font-board font-bold" style="background:${theme.soft}; color:${theme.accent}; border:1px solid ${theme.border};">${lm.side}</div>
             <p class="text-slate-300 leading-relaxed text-[11px]">${lm.vibe}</p>
           </div>
         `)
         .addTo(landmarkGroup);
     });
 
-    renderLandmarksSidebar();
+    const el = document.getElementById('landmarksList');
+    if (el) {
+      el.innerHTML = TRIP.landmarks.map((lm) => `
+        <button type="button" onclick="zoomToLandmark('${lm.id}')"
+          class="w-full text-left flex items-start gap-2 px-2.5 py-2 rounded-lg cmd-btn">
+          <span class="text-base leading-none mt-0.5">${lm.emoji}</span>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-xs font-semibold text-slate-100 truncate">${lm.name}</span>
+              <span class="text-[9px] font-board text-slate-400 shrink-0">${lm.side}</span>
+            </div>
+            <div class="text-[11px] text-slate-400 line-clamp-1 mt-0.5">${lm.vibe}</div>
+          </div>
+        </button>
+      `).join('');
+    }
+    const cnt = document.getElementById('landmarksCountBadge');
+    if (cnt) cnt.textContent = `${TRIP.landmarks.length} Stop${TRIP.landmarks.length === 1 ? '' : 's'}`;
   }
 
-  function renderLandmarksSidebar() {
-    const el = document.getElementById('landmarksList');
-    if (!el) return;
-    el.innerHTML = ROUTE_LANDMARKS.map((lm) => `
-      <button onclick="zoomToLandmark('${lm.id}')"
-        class="w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-xl bg-radar-bg/80 hover:bg-slate-800/90 border border-radar-border hover:border-slate-600 transition-all">
-        <span class="text-lg leading-none mt-0.5">${lm.emoji}</span>
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center justify-between gap-1.5">
-            <span class="text-xs font-semibold text-slate-100 truncate">${lm.name}</span>
-            <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-radar-card text-slate-400 shrink-0">${lm.side}</span>
-          </div>
-          <div class="text-[11px] text-slate-400 line-clamp-1 mt-0.5">${lm.vibe}</div>
-        </div>
-      </button>
-    `).join('');
+  function formatShortTime(ms, tz) {
+    try {
+      return new Date(ms).toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+    } catch (_e) {
+      return '--:--';
+    }
+  }
+
+  function hydrateTripUI() {
+    if (!TRIP) return;
+    const orig = TRIP.origin;
+    const dest = TRIP.destination;
+    const fl = Math.round(TRIP.cruiseAltFt / 100);
+
+    document.getElementById('headerFlightTitle').textContent = state.callsign;
+    document.getElementById('headerRouteSummary').textContent = `${orig.iata} ▸ ${dest.iata}`;
+    document.getElementById('btnCamOrig').textContent = orig.iata;
+    document.getElementById('btnCamDest').textContent = dest.iata;
+    document.getElementById('scrubOrigIata').textContent = orig.iata;
+    document.getElementById('scrubDestIata').textContent = dest.iata;
+    document.getElementById('clockOrigLabel').textContent = orig.iata;
+    document.getElementById('clockDestLabel').textContent = dest.iata;
+
+    document.getElementById('profTitle').textContent = `Vertical Profile (FL${fl})`;
+    document.getElementById('profTopLabel').textContent = `${Math.round(TRIP.cruiseAltFt).toLocaleString()} FT`;
+    document.getElementById('profOrigLabel').textContent = `${orig.iata} (${Math.round(orig.elevFt).toLocaleString()} FT)`;
+    document.getElementById('profMidLabel').textContent = `FL${fl}`;
+    document.getElementById('profDestLabel').textContent = `${dest.iata} (${Math.round(dest.elevFt).toLocaleString()} FT)`;
+
+    document.getElementById('bpOrigIata').textContent = orig.iata;
+    document.getElementById('bpOrigGate').textContent = orig.gate.replace(/^.*Gate\s+/i, '').trim() || orig.gate;
+    document.getElementById('bpOrigName').textContent = orig.name;
+    document.getElementById('bpOrigTime').textContent = `DEP ${formatShortTime(TRIP.schedule.takeoffMs, orig.tz)}`;
+
+    document.getElementById('bpDestIata').textContent = dest.iata;
+    document.getElementById('bpDestGate').textContent = dest.gate.replace(/^.*Gate\s+/i, '').trim() || dest.gate;
+    document.getElementById('bpDestName').textContent = dest.name;
+    document.getElementById('bpDestTime').textContent = `ARR ${formatShortTime(TRIP.schedule.landingMs, dest.tz)}`;
+
+    const blockMin = Math.max(0, Math.round((TRIP.schedule.gateArrMs - TRIP.schedule.gateDepMs) / 60000));
+    document.getElementById('bpBlockText').textContent = `${Math.floor(blockMin / 60)}H ${blockMin % 60}M`;
+    document.getElementById('bpRouteString').textContent = TRIP.routeString;
+    document.getElementById('bpStampRoute').textContent = `${state.callsign} // ${orig.iata}-${dest.iata}`;
+
+    document.getElementById('wxOrigIcao').textContent = orig.icao;
+    document.getElementById('wxOrigName').textContent = `${orig.name} • ${Math.round(orig.elevFt).toLocaleString()} ft`;
+    document.getElementById('wxOrigAtc').href = `https://www.liveatc.net/search/?icao=${encodeURIComponent(orig.icao)}`;
+    document.getElementById('wxDestIcao').textContent = dest.icao;
+    document.getElementById('wxDestName').textContent = `${dest.name} • ${Math.round(dest.elevFt).toLocaleString()} ft`;
+    document.getElementById('wxDestAtc').href = `https://www.liveatc.net/search/?icao=${encodeURIComponent(dest.icao)}`;
+
+    // Populate Trip Form defaults
+    document.getElementById('tripFlight').value = TRIP.flight;
+    document.getElementById('tripFrom').value = orig.iata;
+    document.getElementById('tripTo').value = dest.iata;
+
+    // Preset leg buttons
+    const presetRow = document.getElementById('presetLegRow');
+    if (presetRow) {
+      presetRow.classList.toggle('hidden', !TRIP.inboundFlight);
+      if (TRIP.inboundFlight) {
+        document.getElementById('btnModeOutbound').textContent = `DEP: ${TRIP.flight}`;
+        document.getElementById('btnModeInbound').textContent = `ARR: ${TRIP.inboundFlight}`;
+      }
+    }
+
+    updateExternalLinksForCallsign(state.callsign);
+    engineStats.trip = { flight: TRIP.flight, from: orig.iata, to: dest.iata, totalMiles: TRIP.totalMiles, isDefault: TRIP.isDefault };
   }
 
   function updateClocks() {
-    const now = new Date();
+    if (!TRIP) return;
+    document.getElementById('clockOrig').textContent = formatShortTime(Date.now(), TRIP.origin.tz);
+    document.getElementById('clockDest').textContent = formatShortTime(Date.now(), TRIP.destination.tz);
     try {
-      document.getElementById('clockPhx').textContent = now.toLocaleTimeString('en-US', {
-        timeZone: 'America/Phoenix', hour: '2-digit', minute: '2-digit'
-      });
-      document.getElementById('clockIad').textContent = now.toLocaleTimeString('en-US', {
-        timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit'
-      });
-      document.getElementById('clockUtc').textContent = now.toLocaleTimeString('en-GB', {
+      document.getElementById('clockUtc').textContent = new Date().toLocaleTimeString('en-GB', {
         timeZone: 'UTC', hour: '2-digit', minute: '2-digit'
       }) + 'Z';
-    } catch (_e) {
-      // ignore if timezone unavailable
-    }
+    } catch (_e) { /* noop */ }
   }
 
   function setFeedBadge(mode, text) {
     const badge = document.getElementById('feedStatusBadge');
     const dot = document.getElementById('feedStatusDot');
     const label = document.getElementById('feedStatusText');
-    label.textContent = text;
+    if (label) label.textContent = text;
     if (mode === 'live') {
-      badge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-board font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 uppercase tracking-wider';
+      badge.className = 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-board uppercase tracking-wider bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 shrink-0';
       dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse';
     } else if (mode === 'inbound' || mode === 'preview') {
-      badge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-board font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30 uppercase tracking-wider';
-      dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse';
+      badge.className = 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-board uppercase tracking-wider bg-amber-500/15 border border-amber-400/35 text-amber-300 shrink-0';
+      dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
     } else {
-      badge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-board font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 uppercase tracking-wider';
-      dot.className = 'w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse';
+      badge.className = 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-board uppercase tracking-wider bg-white/5 border border-radar-border text-slate-300 shrink-0';
+      dot.className = 'w-1.5 h-1.5 rounded-full bg-cyan-400';
     }
   }
 
   function updateWasmBadges() {
     const el = document.getElementById('valWasmEngine');
-    if (el) {
-      el.textContent = `🦀 ${BOOT.engine.name} v${BOOT.engine.version} • ${engineStats.lastFrameMs.toFixed(2)} ms/tick`;
-    }
+    if (el) el.textContent = `🦀 v${BOOT.engine.version} • ${engineStats.lastFrameMs.toFixed(2)} ms`;
     const badge = document.getElementById('wasmStatusBadge');
     if (badge) {
       const kb = (engineStats.wasmBytes / 1024).toFixed(0);
-      badge.title = `${BOOT.engine.name} v${BOOT.engine.version} (${kb} KiB .wasm) — ${engineStats.totalFrames} frames computed in Rust`;
+      badge.title = `${BOOT.engine.name} v${BOOT.engine.version} (${kb} KiB .wasm) • ${BOOT.engine.airportCount} airports • ${engineStats.totalFrames} ticks`;
     }
   }
 
   function updateFlightDisplay() {
-    if (!wasmExports || !planeMarker) return;
+    if (!wasmExports || !planeMarker || !TRIP) return;
     updateClocks();
 
     const frame = wasmComputeFrame({
@@ -480,19 +760,12 @@
       routeFlownLine.setLatLngs(frame.flownCoords);
     }
 
-    // SVG vertical flight profile from Rust
     const svg = frame.verticalSvg;
-    const profLineEl = document.getElementById('profLine');
-    const profAreaEl = document.getElementById('profArea');
-    const profFlownEl = document.getElementById('profFlownLine');
-    const dot = document.getElementById('profPlaneDot');
-    if (profLineEl && profAreaEl && profFlownEl && dot) {
-      profLineEl.setAttribute('d', svg.dLine);
-      profAreaEl.setAttribute('d', svg.dArea);
-      profFlownEl.setAttribute('d', svg.dFlown);
-      dot.setAttribute('cx', svg.dotX.toFixed(1));
-      dot.setAttribute('cy', svg.dotY.toFixed(1));
-    }
+    document.getElementById('profLine').setAttribute('d', svg.dLine);
+    document.getElementById('profArea').setAttribute('d', svg.dArea);
+    document.getElementById('profFlownLine').setAttribute('d', svg.dFlown);
+    document.getElementById('profPlaneDot').setAttribute('cx', svg.dotX.toFixed(1));
+    document.getElementById('profPlaneDot').setAttribute('cy', svg.dotY.toFixed(1));
 
     setFeedBadge(frame.feedBadgeMode, frame.feedBadgeText);
 
@@ -517,9 +790,11 @@
     document.getElementById('valTransponder').textContent = frame.transponderText;
     document.getElementById('valLastSync').textContent = new Date().toLocaleTimeString();
 
-    const cartEl = document.getElementById('drinkStatusBadge');
-    if (cartEl) cartEl.textContent = frame.drinkStatus;
+    const equip = frame.liveType || TRIP.aircraft;
+    document.getElementById('valEquipment').textContent = frame.liveReg ? `${equip} • ${frame.liveReg}` : equip;
+    document.getElementById('sheetSummaryText').textContent = `${state.callsign} • ${frame.altDisplay} • ${frame.speedDisplay}`;
 
+    document.getElementById('drinkStatusBadge').textContent = frame.drinkStatus;
     state.currentNextLandmark = frame.nextLandmark;
     document.getElementById('nextLandmarkEmoji').textContent = frame.nextLandmark.emoji;
     document.getElementById('nextLandmarkTitle').textContent = frame.nextLandmark.name;
@@ -532,41 +807,52 @@
       const dotColor = s.done
         ? 'bg-emerald-400 border-emerald-400'
         : s.active
-          ? 'bg-sky-400 border-sky-300 ring-4 ring-sky-500/25'
+          ? 'bg-sky-400 border-sky-300 ring-4 ring-sky-500/20'
           : 'bg-radar-bg border-slate-600';
-      const titleColor = s.active ? 'text-sky-300 font-bold' : s.done ? 'text-slate-200 font-medium' : 'text-slate-400';
+      const titleColor = s.active ? 'text-sky-300 font-semibold' : s.done ? 'text-slate-200' : 'text-slate-400';
       return `
-        <li class="ml-5">
-          <span class="absolute -left-[6.5px] mt-1 w-3 h-3 rounded-full border-2 ${dotColor}"></span>
+        <li class="ml-4">
+          <span class="absolute -left-[5.5px] mt-1 w-2.5 h-2.5 rounded-full border-2 ${dotColor}"></span>
           <div class="text-xs ${titleColor}">${s.title}</div>
-          <div class="text-[11px] font-mono text-slate-500 mt-0.5">${s.time}</div>
+          <div class="text-[10px] font-board text-slate-500 mt-0.5">${s.time}</div>
         </li>
       `;
     }).join('');
+
+    // Auto PA chime + TTS on genuine phase change or live transponder lock
+    if (!state.isScrubbing && !state.isPlayingSim) {
+      if (state.lastPhaseKey !== null && frame.phaseKey !== state.lastPhaseKey) {
+        announcePa(frame.paAnnouncement, { chime: true, speak: state.paVoiceEnabled, banner: true });
+      } else if (!state.lastLiveLocked && frame.useLive && Date.now() - state.lastLiveAnnounceMs > 30000) {
+        state.lastLiveAnnounceMs = Date.now();
+        announcePa(frame.paAnnouncement, { chime: true, speak: state.paVoiceEnabled, banner: true });
+      }
+      state.lastPhaseKey = frame.phaseKey;
+      state.lastLiveLocked = frame.useLive;
+    }
 
     lastShareText = frame.shareStatusText;
     updateWasmBadges();
   }
 
-  async function fetchNwsWeather(icao, key) {
+  // ==================== WEATHER & LIVE ADS-B ====================
+  async function fetchNwsWeather(icao, slot) {
     try {
       const res = await fetch(`https://api.weather.gov/stations/${icao}/observations/latest`, {
         headers: { Accept: 'application/geo+json' }
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const rawText = await res.text();
-      const w = wasmDecodeNws(rawText);
+      const w = wasmDecodeNws(await res.text());
       if (w.error) throw new Error(w.error);
-
-      document.getElementById(`wx${key}Temp`).textContent = w.tempDisplay;
-      document.getElementById(`wx${key}Wind`).textContent = w.windDisplay;
-      document.getElementById(`wx${key}Baro`).textContent = w.baroDisplay;
-      document.getElementById(`wx${key}Cond`).textContent = w.condition;
-      const catEl = document.getElementById(`wx${key}Cat`);
+      document.getElementById(`wx${slot}Temp`).textContent = w.tempDisplay;
+      document.getElementById(`wx${slot}Wind`).textContent = w.windDisplay;
+      document.getElementById(`wx${slot}Baro`).textContent = w.baroDisplay;
+      document.getElementById(`wx${slot}Cond`).textContent = w.condition;
+      const catEl = document.getElementById(`wx${slot}Cat`);
       catEl.textContent = w.cat;
-      catEl.className = `px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${w.catClass}`;
+      catEl.className = `px-1.5 py-0.5 rounded text-[10px] font-board font-bold border ${w.catClass}`;
     } catch (_err) {
-      document.getElementById(`wx${key}Cond`).textContent = 'Live NWS station temporarily unavailable';
+      document.getElementById(`wx${slot}Cond`).textContent = 'NWS station unavailable';
     }
   }
 
@@ -574,21 +860,24 @@
     const cs = state.callsign.trim().toUpperCase();
     if (!cs) return;
 
-    if (state.proxyUrl) {
+    const proxyBase = state.proxyUrl
+      ? state.proxyUrl.replace(/\/$/, '')
+      : (state.useBuiltinProxy ? '/api/adsb' : '');
+
+    if (proxyBase) {
       try {
-        const cleanProxy = state.proxyUrl.replace(/\/$/, '');
-        const res = await fetch(`${cleanProxy}/v2/callsign/${encodeURIComponent(cs)}`);
+        const res = await fetch(`${proxyBase}/v2/callsign/${encodeURIComponent(cs)}`);
         if (res.ok) {
-          const text = await res.text();
-          const parsed = wasmParseAdsbLol(text, state.planeHeading);
+          const parsed = wasmParseAdsbLol(await res.text(), state.planeHeading);
           if (parsed && parsed.lat != null && parsed.lon != null) {
             state.liveAdsbData = parsed;
             state.liveSource = 'adsb.lol';
+            engineStats.adsbSource = proxyBase === '/api/adsb' ? 'pages-proxy' : 'custom-proxy';
             updateFlightDisplay();
           } else {
             state.liveAdsbData = null;
           }
-          await fetchLiveNearbyTraffic(cleanProxy, cs);
+          await fetchLiveNearbyTraffic(proxyBase, cs);
           return;
         }
       } catch (_err) {
@@ -598,36 +887,36 @@
 
     if (state.useOpenSky) {
       try {
-        const url = 'https://opensky-network.org/api/states/all?lamin=31.5&lomin=-114.0&lamax=41.5&lomax=-75.5';
+        const url = 'https://opensky-network.org/api/states/all?lamin=24.0&lomin=-126.0&lamax=50.0&lomax=-66.0';
         const res = await fetch(url);
         if (res.ok) {
-          const text = await res.text();
-          const parsed = wasmParseOpensky(text, cs, state.planeHeading);
+          const parsed = wasmParseOpensky(await res.text(), cs, state.planeHeading);
           if (parsed && parsed.lat != null && parsed.lon != null) {
             state.liveAdsbData = parsed;
             state.liveSource = 'opensky';
+            engineStats.adsbSource = 'opensky';
             updateFlightDisplay();
             return;
           }
         }
-      } catch (_err) {
-        // OpenSky anonymous rate limit fallback
-      }
+      } catch (_err) { /* ignore CORS/rate-limit */ }
     }
 
     state.liveAdsbData = null;
+    engineStats.adsbSource = 'ambient-sim';
     renderAmbientTraffic();
   }
 
-  async function fetchLiveNearbyTraffic(cleanProxy, targetCallsign) {
+  async function fetchLiveNearbyTraffic(proxyBase, targetCallsign) {
+    if (!TRIP) return;
     try {
-      const [phxRes, iadRes] = await Promise.all([
-        fetch(`${cleanProxy}/v2/point/${AIRPORTS.PHX.lat}/${AIRPORTS.PHX.lon}/30`).then((r) => r.json()),
-        fetch(`${cleanProxy}/v2/point/${AIRPORTS.IAD.lat}/${AIRPORTS.IAD.lon}/30`).then((r) => r.json())
+      const [oRes, dRes] = await Promise.all([
+        fetch(`${proxyBase}/v2/point/${TRIP.origin.lat}/${TRIP.origin.lon}/30`).then((r) => r.json()),
+        fetch(`${proxyBase}/v2/point/${TRIP.destination.lat}/${TRIP.destination.lon}/30`).then((r) => r.json())
       ]);
-      const phxList = (phxRes.ac || []).map((a) => ({ ...a, hub: 'PHX' }));
-      const iadList = (iadRes.ac || []).map((a) => ({ ...a, hub: 'IAD' }));
-      const combined = [...phxList, ...iadList].filter(
+      const oList = (oRes.ac || []).map((a) => ({ ...a, hub: TRIP.origin.iata }));
+      const dList = (dRes.ac || []).map((a) => ({ ...a, hub: TRIP.destination.iata }));
+      const combined = [...oList, ...dList].filter(
         (a) => a.lat != null && a.lon != null && (a.flight || '').trim().toUpperCase() !== targetCallsign
       );
 
@@ -636,11 +925,11 @@
         const cs = (a.flight || a.hex || 'UNK').trim();
         const alt = a.alt_baro === 'ground' ? 'GND' : `${Number(a.alt_baro || 0).toLocaleString()} ft`;
         L.circleMarker([a.lat, a.lon], {
-          radius: 3.5,
-          color: a.hub === 'PHX' ? '#7dd3fc' : '#6ee7b7',
-          fillColor: '#0c1322',
+          radius: 3.2,
+          color: a.hub === TRIP.origin.iata ? '#7dd3fc' : '#6ee7b7',
+          fillColor: '#111622',
           fillOpacity: 0.9,
-          weight: 1.5
+          weight: 1.4
         })
           .bindPopup(`<div class="font-mono text-xs"><strong>${cs}</strong> (${a.t || 'AC'})<br/>Alt: ${alt} • GS: ${a.gs ? Math.round(a.gs) + ' kt' : '--'}</div>`)
           .addTo(trafficGroup);
@@ -648,19 +937,13 @@
 
       const badge = document.getElementById('trafficModeBadge');
       badge.textContent = `LIVE (${combined.length} AC)`;
-      badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-400/30';
-      document.getElementById('trafficSummaryText').textContent = `Live ADS-B traffic within 30 NM of PHX (${phxList.length}) and IAD (${iadList.length}).`;
+      badge.className = 'px-1.5 py-0.5 rounded-full text-[9px] font-board bg-emerald-500/15 text-emerald-300 border border-emerald-400/35';
+      document.getElementById('trafficSummaryText').textContent = `Live ADS-B within 30 NM of ${TRIP.origin.iata} (${oList.length}) & ${TRIP.destination.iata} (${dList.length}).`;
 
       document.getElementById('nearbyTrafficList').innerHTML = combined.slice(0, 12).map((a) => `
-        <div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-radar-bg/80 border border-radar-border text-[11px] font-mono">
-          <div>
-            <span class="font-bold text-slate-200">${(a.flight || a.hex).trim()}</span>
-            <span class="text-slate-500 ml-1">${a.t || ''}</span>
-          </div>
-          <div class="text-right">
-            <span class="${a.hub === 'PHX' ? 'text-sky-400' : 'text-emerald-400'}">${a.hub}</span>
-            <span class="text-slate-400 ml-2">${a.alt_baro === 'ground' ? 'GND' : (a.alt_baro || '?') + 'ft'}</span>
-          </div>
+        <div class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-radar-bg border border-radar-border text-[11px] font-board">
+          <div><span class="font-bold text-slate-200">${(a.flight || a.hex).trim()}</span> <span class="text-slate-500">${a.t || ''}</span></div>
+          <div><span class="${a.hub === TRIP.origin.iata ? 'text-sky-400' : 'text-emerald-400'}">${a.hub}</span> <span class="text-slate-400 ml-1.5">${a.alt_baro === 'ground' ? 'GND' : (a.alt_baro || '?') + 'ft'}</span></div>
         </div>
       `).join('');
     } catch (_e) {
@@ -669,218 +952,114 @@
   }
 
   function renderAmbientTraffic() {
-    if (!trafficGroup || !wasmExports) return;
+    if (!trafficGroup || !wasmExports || !TRIP) return;
     state.simTrafficPhase += 0.004;
     const points = wasmStepAmbientTraffic(state.simTrafficPhase);
     trafficGroup.clearLayers();
 
     points.forEach((t) => {
-      const color = t.hub === 'PHX' ? '#7dd3fc' : '#6ee7b7';
+      const color = t.hub === TRIP.origin.iata ? '#7dd3fc' : '#6ee7b7';
       const miniPlane = L.divIcon({
         className: '',
-        html: `<div style="transform: rotate(${t.hdg}deg); opacity: 0.75;">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="${color}">
-            <path d="M12 2l1.2 6.8 6.8 4v1.8l-6.8-2-.2 4.4 2.2 1.6V20l-3.2-1-3.2 1v-1.4l2.2-1.6-.2-4.4-6.8 2v-1.8l6.8-4z"/>
-          </svg>
-        </div>`,
-        iconSize: [14, 14],
-        iconAnchor: [7, 7]
+        html: `<div style="transform: rotate(${t.hdg}deg); opacity: 0.7;"><svg width="13" height="13" viewBox="0 0 24 24" fill="${color}"><path d="M12 2l1.2 6.8 6.8 4v1.8l-6.8-2-.2 4.4 2.2 1.6V20l-3.2-1-3.2 1v-1.4l2.2-1.6-.2-4.4-6.8 2v-1.8l6.8-4z"/></svg></div>`,
+        iconSize: [13, 13],
+        iconAnchor: [6.5, 6.5]
       });
-
       L.marker([t.lat, t.lon], { icon: miniPlane })
-        .bindPopup(`<div class="font-mono text-xs"><strong>${t.cs}</strong> (${t.type})<br/>${t.status} • ${t.alt.toLocaleString()} ft • ${t.gs} kt<br/><span class="text-amber-300 text-[10px]">Ambient Sim Traffic (Rust/WASM)</span></div>`)
+        .bindPopup(`<div class="font-mono text-xs"><strong>${t.cs}</strong> (${t.type})<br/>${t.status} • ${t.alt.toLocaleString()} ft</div>`)
         .addTo(trafficGroup);
     });
 
     document.getElementById('nearbyTrafficList').innerHTML = points.map((t) => `
-      <div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-radar-bg/80 border border-radar-border text-[11px] font-mono">
-        <div>
-          <span class="font-bold text-slate-200">${t.cs}</span>
-          <span class="text-slate-500 ml-1">${t.type}</span>
-        </div>
-        <div class="text-right">
-          <span class="${t.hub === 'PHX' ? 'text-sky-400' : 'text-emerald-400'}">${t.status}</span>
-          <span class="text-slate-400 ml-2">${t.alt.toLocaleString()}ft</span>
-        </div>
+      <div class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-radar-bg border border-radar-border text-[11px] font-board">
+        <div><span class="font-bold text-slate-200">${t.cs}</span> <span class="text-slate-500">${t.type}</span></div>
+        <div><span class="${t.hub === TRIP.origin.iata ? 'text-sky-400' : 'text-emerald-400'}">${t.status}</span> <span class="text-slate-400 ml-1.5">${t.alt.toLocaleString()}ft</span></div>
       </div>
     `).join('');
   }
 
-  function playTerminalChime() {
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const notes = [
-        { freq: 659.25, start: 0.0, dur: 0.48 },
-        { freq: 523.25, start: 0.24, dur: 0.48 },
-        { freq: 783.99, start: 0.48, dur: 0.9 }
-      ];
-      notes.forEach((n) => {
-        const osc = ctx.createOscillator();
-        const harmonic = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        harmonic.type = 'triangle';
-        osc.frequency.setValueAtTime(n.freq, ctx.currentTime + n.start);
-        harmonic.frequency.setValueAtTime(n.freq * 2, ctx.currentTime + n.start);
-
-        gain.gain.setValueAtTime(0.0001, ctx.currentTime + n.start);
-        gain.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + n.start + 0.025);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + n.start + n.dur);
-
-        osc.connect(gain);
-        harmonic.connect(gain);
-        gain.connect(ctx.destination);
-
-        osc.start(ctx.currentTime + n.start);
-        harmonic.start(ctx.currentTime + n.start);
-        osc.stop(ctx.currentTime + n.start + n.dur + 0.05);
-        harmonic.stop(ctx.currentTime + n.start + n.dur + 0.05);
-      });
-    } catch (_e) {
-      // ignore autoplay restrictions
-    }
-  }
-
-  function showToast(msg) {
-    const box = document.getElementById('toastBox');
-    document.getElementById('toastMessage').textContent = msg;
-    box.classList.remove('opacity-0', '-translate-y-2');
-    box.classList.add('opacity-100', 'translate-y-0');
-    clearTimeout(toastTimeout);
-    toastTimeout = setTimeout(() => {
-      box.classList.add('opacity-0', '-translate-y-2');
-      box.classList.remove('opacity-100', 'translate-y-0');
-    }, 2800);
-  }
-
-  function triggerPaAnnouncement() {
-    playTerminalChime();
-    if (!PA_ANNOUNCEMENTS.length) return;
-    paIdx = (paIdx + 1) % PA_ANNOUNCEMENTS.length;
-    const ticker = document.getElementById('paTickerText');
-    if (ticker) {
-      ticker.textContent = PA_ANNOUNCEMENTS[paIdx];
-      ticker.classList.remove('flap-tick');
-      void ticker.offsetWidth;
-      ticker.classList.add('flap-tick');
-    }
-    showToast(`🔔 PA: ${PA_ANNOUNCEMENTS[paIdx]}`);
-  }
-
+  // ==================== CAMERA, LAYERS, THEMES, TRIP SWITCHING ====================
   function updateFollowButtonUI() {
     const btn = document.getElementById('btnFollowCam');
-    if (state.followPlane) {
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/25 backdrop-blur-md border border-sky-400 text-sky-200 shadow-lg transition-all flex items-center gap-1.5';
-    } else {
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-300 hover:border-sky-400/50 shadow-lg transition-all flex items-center gap-1.5';
-    }
+    if (!btn) return;
+    btn.className = state.followPlane
+      ? 'py-1.5 rounded-lg text-[11px] font-semibold border theme-btn-active'
+      : 'cmd-btn py-1.5 rounded-lg text-[11px] font-semibold';
   }
 
   function focusCamera(target) {
-    if (!map) return;
+    if (!map || !TRIP) return;
     if (target === 'plane') {
       state.followPlane = true;
       map.setView(state.planeLatLng, Math.max(map.getZoom(), 7), { animate: true });
     } else if (target === 'route') {
       state.followPlane = false;
-      map.fitBounds(routePlannedLine.getBounds(), { padding: [45, 45], animate: true });
-    } else if (target === 'phx') {
+      map.fitBounds(routePlannedLine.getBounds(), { padding: [46, 46], animate: true });
+    } else if (target === 'origin' || target === 'phx') {
       state.followPlane = false;
-      map.setView([AIRPORTS.PHX.lat, AIRPORTS.PHX.lon], 10, { animate: true });
-    } else if (target === 'iad') {
+      map.setView([TRIP.origin.lat, TRIP.origin.lon], 10, { animate: true });
+    } else if (target === 'dest' || target === 'iad') {
       state.followPlane = false;
-      map.setView([AIRPORTS.IAD.lat, AIRPORTS.IAD.lon], 10, { animate: true });
+      map.setView([TRIP.destination.lat, TRIP.destination.lon], 10, { animate: true });
     }
     updateFollowButtonUI();
   }
 
+  function setLayerButtonStyle(id, active) {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.className = active
+      ? 'py-1.5 px-2.5 rounded-lg text-[11px] font-semibold border theme-btn-active text-left'
+      : 'py-1.5 px-2.5 rounded-lg text-[11px] font-semibold cmd-btn text-left opacity-70';
+  }
+
   function toggleWeatherRadar() {
     state.radarVisible = !state.radarVisible;
-    const btn = document.getElementById('btnToggleRadar');
-    if (state.radarVisible) {
-      nexradLayer.addTo(map);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/20 backdrop-blur-md border border-emerald-400/50 text-emerald-300 shadow-lg transition-all flex items-center gap-1.5';
-      showToast('Live NEXRAD Weather Radar ON');
-    } else {
-      map.removeLayer(nexradLayer);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-400 shadow-lg transition-all flex items-center gap-1.5';
-      showToast('NEXRAD Weather Radar OFF');
-    }
+    if (state.radarVisible) nexradLayer.addTo(map); else map.removeLayer(nexradLayer);
+    setLayerButtonStyle('btnToggleRadar', state.radarVisible);
   }
-
   function toggleWaypoints() {
     state.waypointsVisible = !state.waypointsVisible;
-    const btn = document.getElementById('btnToggleWaypoints');
-    if (state.waypointsVisible) {
-      waypointGroup.addTo(map);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-sky-500/20 backdrop-blur-md border border-sky-400/40 text-sky-200 shadow-lg transition-all';
-    } else {
-      map.removeLayer(waypointGroup);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-400 shadow-lg transition-all';
-    }
+    if (state.waypointsVisible) waypointGroup.addTo(map); else map.removeLayer(waypointGroup);
+    setLayerButtonStyle('btnToggleWaypoints', state.waypointsVisible);
   }
-
   function toggleLandmarks() {
     state.landmarksVisible = !state.landmarksVisible;
-    const btn = document.getElementById('btnToggleLandmarks');
-    if (state.landmarksVisible) {
-      landmarkGroup.addTo(map);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-semibold backdrop-blur-md border shadow-lg transition-all theme-btn-active flex items-center gap-1';
-      showToast('Window-Seat Landmarks ON');
-    } else {
-      map.removeLayer(landmarkGroup);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-400 shadow-lg transition-all flex items-center gap-1';
-      showToast('Window-Seat Landmarks OFF');
-    }
+    if (state.landmarksVisible) landmarkGroup.addTo(map); else map.removeLayer(landmarkGroup);
+    setLayerButtonStyle('btnToggleLandmarks', state.landmarksVisible);
   }
-
   function toggleTrafficLayer() {
     state.trafficVisible = !state.trafficVisible;
-    const btn = document.getElementById('btnToggleTraffic');
-    if (state.trafficVisible) {
-      trafficGroup.addTo(map);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-sky-500/20 backdrop-blur-md border border-sky-400/40 text-sky-200 shadow-lg transition-all';
-    } else {
-      map.removeLayer(trafficGroup);
-      btn.className = 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-radar-panel/90 backdrop-blur-md border border-radar-border text-slate-400 shadow-lg transition-all';
-    }
+    if (state.trafficVisible) trafficGroup.addTo(map); else map.removeLayer(trafficGroup);
+    setLayerButtonStyle('btnToggleTraffic', state.trafficVisible);
   }
 
-  function cycleBaseMap() {
-    state.mapStyleIdx = (state.mapStyleIdx + 1) % BASE_MAPS.length;
+  function setBaseMap(idx) {
+    state.mapStyleIdx = idx % BASE_MAPS.length;
     const style = BASE_MAPS[state.mapStyleIdx];
-
     if (baseTileLayer) {
       map.removeLayer(baseTileLayer);
       baseTileLayer = null;
     }
-
     if (style.id === 'vector') {
-      if (vectorBaseGroup && !map.hasLayer(vectorBaseGroup)) {
-        vectorBaseGroup.addTo(map);
-      }
+      if (vectorBaseGroup && !map.hasLayer(vectorBaseGroup)) vectorBaseGroup.addTo(map);
     } else {
-      if (vectorBaseGroup && map.hasLayer(vectorBaseGroup)) {
-        map.removeLayer(vectorBaseGroup);
-      }
-      baseTileLayer = L.tileLayer(style.url, {
-        attribution: style.attr,
-        maxZoom: 18,
-        className: style.className || ''
-      }).addTo(map);
+      if (vectorBaseGroup && map.hasLayer(vectorBaseGroup)) map.removeLayer(vectorBaseGroup);
+      baseTileLayer = L.tileLayer(style.url, { attribution: style.attr, maxZoom: 18, className: style.className || '' }).addTo(map);
       baseTileLayer.bringToBack();
     }
-
-    document.getElementById('btnCycleMapStyle').textContent = style.name;
-    showToast(`Map layer: ${style.name}`);
+    document.querySelectorAll('[data-map-style]').forEach((btn) => {
+      const active = Number(btn.getAttribute('data-map-style')) === state.mapStyleIdx;
+      btn.className = active
+        ? 'py-1.5 px-2.5 rounded-lg text-[11px] font-semibold border theme-btn-active'
+        : 'py-1.5 px-2.5 rounded-lg text-[11px] font-semibold cmd-btn';
+    });
   }
 
   function applyTheme(themeKey) {
     const theme = THEMES[themeKey] || THEMES.skydrink;
     if (!theme) return;
-    state.themeKey = themeKey;
+    state.themeKey = theme.key;
     const root = document.documentElement;
     root.style.setProperty('--accent', theme.accent);
     root.style.setProperty('--accent-2', theme.accent2);
@@ -889,112 +1068,124 @@
     root.style.setProperty('--accent-border', theme.border);
 
     document.querySelectorAll('[data-theme-btn]').forEach((btn) => {
-      if (btn.getAttribute('data-theme-btn') === themeKey) {
-        btn.classList.add('ring-2', 'ring-white/80');
-        btn.classList.remove('opacity-75');
-      } else {
-        btn.classList.remove('ring-2', 'ring-white/80');
-        btn.classList.add('opacity-75');
-      }
+      const active = btn.getAttribute('data-theme-btn') === theme.key;
+      btn.classList.toggle('ring-2', active);
+      btn.classList.toggle('ring-white/80', active);
+      btn.classList.toggle('opacity-75', !active);
     });
 
-    const stop1 = document.getElementById('profGradStop1');
-    const stop2 = document.getElementById('profGradStop2');
-    if (stop1) stop1.setAttribute('stop-color', theme.accent);
-    if (stop2) stop2.setAttribute('stop-color', theme.accent);
-    const profLine = document.getElementById('profLine');
-    const profFlown = document.getElementById('profFlownLine');
-    const profDot = document.getElementById('profPlaneDot');
-    if (profLine) profLine.setAttribute('stroke', theme.accent);
-    if (profFlown) profFlown.setAttribute('stroke', theme.accent2);
-    if (profDot) profDot.setAttribute('stroke', theme.accent);
+    document.getElementById('profGradStop1').setAttribute('stop-color', theme.accent);
+    document.getElementById('profGradStop2').setAttribute('stop-color', theme.accent);
+    document.getElementById('profLine').setAttribute('stroke', theme.accent);
+    document.getElementById('profFlownLine').setAttribute('stroke', theme.accent2);
+    document.getElementById('profPlaneDot').setAttribute('stroke', theme.accent);
     if (routePlannedLine) routePlannedLine.setStyle({ color: theme.accent });
     if (routeFlownLine) routeFlownLine.setStyle({ color: theme.accent2 });
-    if (vectorCoastPoly) vectorCoastPoly.setStyle({ color: theme.accent });
     renderLandmarkPins();
     updateFlightDisplay();
-    showToast(`Vibe switched: ${theme.name}`);
   }
 
   function updateExternalLinksForCallsign(cs) {
     const clean = cs.trim().toUpperCase();
-    const fa = document.getElementById('linkFlightAware');
-    const faTxt = document.getElementById('linkFlightAwareText');
-    const adsbTxt = document.getElementById('linkAdsbLolText');
-    const fr = document.getElementById('linkFr24');
-    const frTxt = document.getElementById('linkFr24Text');
-    if (fa) fa.href = `https://www.flightaware.com/live/flight/${encodeURIComponent(clean)}`;
-    if (faTxt) faTxt.textContent = `FlightAware — ${clean} Live Status`;
-    if (adsbTxt) adsbTxt.textContent = `adsb.lol Unfiltered Radar (Search ${clean})`;
-    if (fr) fr.href = `https://www.flightradar24.com/${encodeURIComponent(clean)}`;
-    if (frTxt) frTxt.textContent = `Flightradar24 — ${clean}`;
+    document.getElementById('linkFlightAware').href = `https://www.flightaware.com/live/flight/${encodeURIComponent(clean)}`;
+    document.getElementById('linkFlightAwareText').textContent = `FlightAware — ${clean}`;
+    document.getElementById('linkFr24').href = `https://www.flightradar24.com/${encodeURIComponent(clean)}`;
+    document.getElementById('linkFr24Text').textContent = `Flightradar24 — ${clean}`;
+    document.getElementById('linkAdsbLolText').textContent = `adsb.lol — Search ${clean}`;
   }
 
-  function handleQuickFlightSubmit(event) {
-    event.preventDefault();
-    const input = document.getElementById('quickFlightInput');
-    const raw = wasmSanitizeCallsign(input.value || '');
-    if (!raw) {
-      showToast('Enter an ICAO flight callsign (e.g. UAL1017, DAL42)');
-      return;
-    }
-    if (raw === 'UAL1017') { switchLeg('outbound'); return; }
-    if (raw === 'UAL709') { switchLeg('inbound'); return; }
-
-    state.leg = 'custom';
-    state.callsign = raw;
+  function applyTrip(req, opts = {}) {
+    const resolved = wasmSetTrip({ ...req, nowMs: Date.now() });
+    TRIP = resolved;
+    state.leg = 'outbound';
+    state.callsign = resolved.flight;
     state.liveAdsbData = null;
     state.planeTrail = [];
+    state.lastPhaseKey = null;
+    state.lastLiveLocked = false;
+    state.isScrubbing = false;
+    if (state.isPlayingSim) toggleTimePlay();
 
-    document.getElementById('inputCallsign').value = raw;
-    document.getElementById('quickFlightInput').value = raw;
-    document.getElementById('headerFlightTitle').textContent = raw;
-    document.getElementById('headerSubtitle').textContent = `Custom Target (${raw}) • Searching Live ADS-B Feed`;
-    document.getElementById('inboundBanner').classList.add('hidden');
-
-    document.getElementById('btnModeOutbound').className = 'px-2 py-1 rounded-lg text-[11px] font-medium text-slate-400 hover:text-slate-200 transition-all border border-transparent';
-    document.getElementById('btnModeInbound').className = 'px-2 py-1 rounded-lg text-[11px] font-medium text-slate-400 hover:text-slate-200 transition-all border border-transparent';
-
-    updateExternalLinksForCallsign(raw);
+    hydrateTripUI();
+    renderTripLayers();
     updateFlightDisplay();
+    fetchNwsWeather(TRIP.origin.icao, 'Orig');
+    fetchNwsWeather(TRIP.destination.icao, 'Dest');
     pollLiveAdsb();
-    showToast(`🍸 Hunting live transponder for ${raw}...`);
+
+    if (opts.updateUrl !== false) {
+      const qs = new URLSearchParams(resolved.queryString ? resolved.queryString.slice(1) : '');
+      if (state.themeKey !== 'skydrink') qs.set('theme', state.themeKey);
+      if (state.muted) qs.set('mute', '1');
+      const nextUrl = qs.toString() ? `${window.location.pathname}?${qs.toString()}` : window.location.pathname;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }
+
+  function handleTripFormSubmit(event) {
+    event.preventDefault();
+    state.userHasInteracted = true;
+    const flight = wasmSanitizeCallsign(document.getElementById('tripFlight').value || '');
+    const from = (document.getElementById('tripFrom').value || '').trim().toUpperCase();
+    const to = (document.getElementById('tripTo').value || '').trim().toUpperCase();
+    const depGate = (document.getElementById('tripDepGate').value || '').trim();
+    const arrGate = (document.getElementById('tripArrGate').value || '').trim();
+    const depVal = document.getElementById('tripDepTime').value;
+    const arrVal = document.getElementById('tripArrTime').value;
+
+    applyTrip({
+      flight: flight || 'UAL1017',
+      from: from || 'PHX',
+      to: to || 'IAD',
+      depGate: depGate || undefined,
+      arrGate: arrGate || undefined,
+      depMs: depVal ? Date.parse(depVal) : undefined,
+      arrMs: arrVal ? Date.parse(arrVal) : undefined
+    });
+    closeAllDrawers();
+    showToast(`Tracking ${TRIP.flight} (${TRIP.origin.iata} → ${TRIP.destination.iata})`);
   }
 
   function switchLeg(leg) {
-    state.leg = leg;
+    if (!TRIP) return;
     state.liveAdsbData = null;
     state.planeTrail = [];
+    state.leg = leg;
     const btnOut = document.getElementById('btnModeOutbound');
     const btnIn = document.getElementById('btnModeInbound');
     const banner = document.getElementById('inboundBanner');
 
-    if (leg === 'inbound') {
-      state.callsign = 'UAL709';
-      document.getElementById('inputCallsign').value = 'UAL709';
-      document.getElementById('quickFlightInput').value = 'UAL709';
-      document.getElementById('headerFlightTitle').textContent = 'UAL709';
-      document.getElementById('headerSubtitle').textContent = 'INBOUND ARRIVAL ▸ PHX GATE E9 (TURNAROUND FOR UAL1017)';
-      btnIn.className = 'px-2 py-1 rounded-lg text-[11px] font-signage tracking-wider uppercase font-bold transition-all bg-amber-500/20 text-amber-300 border border-amber-400/30';
-      btnOut.className = 'px-2 py-1 rounded-lg text-[11px] font-signage tracking-wider uppercase font-semibold text-slate-400 hover:text-slate-200 transition-all border border-transparent';
+    if (leg === 'inbound' && TRIP.inboundFlight) {
+      state.callsign = TRIP.inboundFlight;
+      document.getElementById('headerFlightTitle').textContent = state.callsign;
+      document.getElementById('inboundBannerTitle').textContent = `Incoming Plane (${state.callsign})`;
+      document.getElementById('inboundBannerSub').textContent = `Arriving at ${TRIP.origin.iata} ${TRIP.origin.gate} before turnaround.`;
+      document.getElementById('inboundFaLink').href = `https://www.flightaware.com/live/flight/${encodeURIComponent(state.callsign)}`;
       banner.classList.remove('hidden');
-      updateExternalLinksForCallsign('UAL709');
-      focusCamera('phx');
-      showToast('Switched to Inbound Aircraft (UAL709)');
+      btnIn.className = 'flex-1 py-1.5 px-2 rounded-lg text-[11px] font-board font-bold border theme-btn-active';
+      btnOut.className = 'flex-1 py-1.5 px-2 rounded-lg text-[11px] font-board font-semibold cmd-btn';
+      focusCamera('origin');
     } else {
-      state.callsign = 'UAL1017';
-      document.getElementById('inputCallsign').value = 'UAL1017';
-      document.getElementById('quickFlightInput').value = 'UAL1017';
-      document.getElementById('headerFlightTitle').textContent = 'UAL1017';
-      document.getElementById('headerSubtitle').textContent = 'B739 • PHX ▸ IAD (GATE D24) • 1,954 MI';
-      btnOut.className = 'px-2 py-1 rounded-lg text-[11px] font-signage tracking-wider uppercase font-bold transition-all border theme-btn-active';
-      btnIn.className = 'px-2 py-1 rounded-lg text-[11px] font-signage tracking-wider uppercase font-semibold text-slate-400 hover:text-slate-200 transition-all border border-transparent';
+      state.leg = 'outbound';
+      state.callsign = TRIP.flight;
+      document.getElementById('headerFlightTitle').textContent = state.callsign;
       banner.classList.add('hidden');
-      updateExternalLinksForCallsign('UAL1017');
+      btnOut.className = 'flex-1 py-1.5 px-2 rounded-lg text-[11px] font-board font-bold border theme-btn-active';
+      btnIn.className = 'flex-1 py-1.5 px-2 rounded-lg text-[11px] font-board font-semibold cmd-btn';
       focusCamera('route');
-      showToast('Tracking Buddy Flight (UAL1017)');
     }
+    updateExternalLinksForCallsign(state.callsign);
     updateFlightDisplay();
+    pollLiveAdsb();
+    closeAllDrawers();
+  }
+
+  function saveFeedSettings() {
+    state.useBuiltinProxy = document.getElementById('chkBuiltinProxy').checked;
+    state.useOpenSky = document.getElementById('chkOpenSky').checked;
+    state.proxyUrl = document.getElementById('inputProxyUrl').value.trim();
+    closeAllDrawers();
+    showToast('Polling live ADS-B feed...');
     pollLiveAdsb();
   }
 
@@ -1004,18 +1195,19 @@
       const btn = document.getElementById(`tabBtn${cap}`);
       const panel = document.getElementById(`tabPanel${cap}`);
       if (t === tab) {
-        btn.className = 'py-2 px-2 rounded-xl font-signage uppercase tracking-wider text-sm font-bold border transition-all theme-btn-active';
+        btn.className = 'py-1.5 px-2 rounded-lg text-xs font-semibold border transition-all theme-btn-active';
         panel.classList.remove('hidden');
       } else {
-        btn.className = 'py-2 px-2 rounded-xl font-signage uppercase tracking-wider text-sm font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition-all';
+        btn.className = 'py-1.5 px-2 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition-all';
         panel.classList.add('hidden');
       }
     });
   }
 
   function zoomToLandmark(id) {
-    const lm = ROUTE_LANDMARKS.find((item) => item.id === id);
-    if (!lm || !map) return;
+    if (!TRIP || !map) return;
+    const lm = TRIP.landmarks.find((item) => item.id === id);
+    if (!lm) return;
     state.followPlane = false;
     updateFollowButtonUI();
     if (!state.landmarksVisible) toggleLandmarks();
@@ -1033,8 +1225,8 @@
     if (state.isPlayingSim) {
       state.isScrubbing = true;
       if (state.scrubFraction >= 0.99) state.scrubFraction = 0;
-      btn.textContent = '⏸ Pause';
-      btn.className = 'px-2 py-1 rounded-lg text-[11px] font-mono font-semibold bg-amber-500/20 border border-amber-400/50 text-amber-300 transition-all';
+      btn.textContent = '⏸';
+      btn.className = 'py-0.5 px-2 rounded-lg text-[10px] font-board font-bold border theme-btn-active';
       simTimer = setInterval(() => {
         state.scrubFraction += 0.006;
         if (state.scrubFraction >= 1) {
@@ -1046,8 +1238,8 @@
       }, 80);
     } else {
       clearInterval(simTimer);
-      btn.textContent = '▶ Preview 60×';
-      btn.className = 'px-2 py-1 rounded-lg text-[11px] font-mono font-semibold bg-radar-card hover:bg-slate-800 border border-radar-border text-slate-200 transition-all';
+      btn.textContent = '▶ 60×';
+      btn.className = 'cmd-btn px-2 py-0.5 rounded-lg text-[10px] font-board font-semibold';
     }
   }
 
@@ -1055,32 +1247,7 @@
     if (state.isPlayingSim) toggleTimePlay();
     state.isScrubbing = false;
     updateFlightDisplay();
-    showToast('Snapped to Real-Time Flight Clock');
-  }
-
-  function openSettingsModal() {
-    const m = document.getElementById('settingsModal');
-    m.classList.remove('hidden');
-    m.classList.add('flex');
-  }
-
-  function closeSettingsModal() {
-    const m = document.getElementById('settingsModal');
-    m.classList.add('hidden');
-    m.classList.remove('flex');
-  }
-
-  function saveFeedSettings() {
-    const sanitized = wasmSanitizeCallsign(document.getElementById('inputCallsign').value || '');
-    state.callsign = sanitized || 'UAL1017';
-    state.proxyUrl = document.getElementById('inputProxyUrl').value.trim();
-    state.useOpenSky = document.getElementById('chkOpenSky').checked;
-    document.getElementById('headerFlightTitle').textContent = state.callsign;
-    document.getElementById('quickFlightInput').value = state.callsign;
-    updateExternalLinksForCallsign(state.callsign);
-    closeSettingsModal();
-    showToast(`Polling live feed for ${state.callsign}...`);
-    pollLiveAdsb();
+    showToast('Snapped to Real-Time Clock');
   }
 
   function copyTextSafe(text, successMsg) {
@@ -1111,83 +1278,162 @@
   }
 
   function copyStatusUpdate() {
-    copyTextSafe(lastShareText || 'get in nerd, we\'re skydrinking.', 'Copied skydrinking flight update!');
+    copyTextSafe(lastShareText || 'get in nerd, we\'re skydrinking.', 'Copied flight update!');
+  }
+
+  function copyShareableTripLink() {
+    if (!TRIP) return;
+    const qs = new URLSearchParams(TRIP.queryString ? TRIP.queryString.slice(1) : '');
+    if (!qs.has('flight')) {
+      qs.set('flight', TRIP.flight);
+      qs.set('from', TRIP.origin.iata);
+      qs.set('to', TRIP.destination.iata);
+    }
+    if (state.themeKey !== 'skydrink') qs.set('theme', state.themeKey);
+    const fullUrl = `${window.location.origin}${window.location.pathname}?${qs.toString()}`;
+    copyTextSafe(fullUrl, 'Copied shareable friend link!');
   }
 
   function copyWorkerSnippet() {
-    const workerCode = `export default {
+    const code = `export default {
   async fetch(request) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/v2/')) return new Response('Forbidden', { status: 403 });
     const upstream = await fetch(\`https://api.adsb.lol\${url.pathname}\${url.search}\`, {
-      headers: { 'User-Agent': 'ual1017-tracker/1.0' }
+      headers: { 'User-Agent': 'skydrinking-radar/3.0' }
     });
     const headers = new Headers(upstream.headers);
     headers.set('Access-Control-Allow-Origin', '*');
     return new Response(upstream.body, { status: upstream.status, headers });
   }
 };`;
-    copyTextSafe(workerCode, 'Copied Cloudflare Worker JS!');
+    copyTextSafe(code, 'Copied Cloudflare Worker JS!');
   }
 
-  // Expose inline HTML handlers globally
   Object.assign(window, {
-    switchLeg,
-    handleQuickFlightSubmit,
-    applyTheme,
+    toggleMasthead,
+    toggleDrawer,
+    closeAllDrawers,
+    toggleBoardPanel,
+    toggleScrubber,
     triggerPaAnnouncement,
-    copyStatusUpdate,
-    openSettingsModal,
-    closeSettingsModal,
-    saveFeedSettings,
-    copyWorkerSnippet,
+    hidePaBanner,
+    togglePaVoice,
+    toggleMuteAudio,
     focusCamera,
     toggleWeatherRadar,
     toggleWaypoints,
     toggleLandmarks,
     toggleTrafficLayer,
-    cycleBaseMap,
-    toggleTimePlay,
-    snapToRealTime,
+    setBaseMap,
+    applyTheme,
+    handleTripFormSubmit,
+    switchLeg,
+    saveFeedSettings,
     switchSidebarTab,
     zoomToLandmark,
-    zoomToNextLandmark
+    zoomToNextLandmark,
+    toggleTimePlay,
+    snapToRealTime,
+    copyStatusUpdate,
+    copyShareableTripLink,
+    copyWorkerSnippet
   });
+
+  function parseInitialTripFromUrl() {
+    const flight = urlParams.get('flight');
+    const from = urlParams.get('from');
+    const to = urlParams.get('to');
+    const depRaw = urlParams.get('dep');
+    const arrRaw = urlParams.get('arr');
+    const dgate = urlParams.get('dgate');
+    const agate = urlParams.get('agate');
+    const aircraft = urlParams.get('aircraft');
+    const depMs = depRaw ? (Number.isFinite(Number(depRaw)) ? Number(depRaw) : Date.parse(depRaw)) : undefined;
+    const arrMs = arrRaw ? (Number.isFinite(Number(arrRaw)) ? Number(arrRaw) : Date.parse(arrRaw)) : undefined;
+
+    if (!flight && !from && !to && !depMs && !arrMs && !dgate && !agate) {
+      return null;
+    }
+    return {
+      flight: flight || undefined,
+      from: from || undefined,
+      to: to || undefined,
+      depMs: Number.isFinite(depMs) ? depMs : undefined,
+      arrMs: Number.isFinite(arrMs) ? arrMs : undefined,
+      depGate: dgate || undefined,
+      arrGate: agate || undefined,
+      aircraft: aircraft || undefined
+    };
+  }
 
   async function boot() {
     try {
       await loadWasmCore();
       BOOT = wasmBootstrap();
       THEMES = Object.fromEntries(BOOT.themes.map((t) => [t.key, t]));
-      AIRPORTS = BOOT.airports;
-      ROUTE_WAYPOINTS = BOOT.routeWaypoints;
-      ROUTE_LANDMARKS = BOOT.routeLandmarks;
       PA_ANNOUNCEMENTS = BOOT.paAnnouncements;
-      state.planeLatLng = [AIRPORTS.PHX.lat, AIRPORTS.PHX.lon];
-      state.currentNextLandmark = ROUTE_LANDMARKS[0];
+
+      // Populate airport datalist for friend-flight builder
+      const dl = document.getElementById('airportOptions');
+      if (dl && BOOT.airports) {
+        dl.innerHTML = BOOT.airports
+          .map((a) => `<option value="${a.iata}">${a.iata} — ${a.city} (${a.name})</option>`)
+          .join('');
+      }
+
+      const initialTheme = urlParams.get('theme');
+      if (initialTheme && THEMES[initialTheme]) state.themeKey = initialTheme;
+
+      const muteBtn = document.getElementById('btnMuteAudio');
+      if (muteBtn) muteBtn.textContent = state.muted ? '🔇 MUTE' : '🔊 ON';
 
       engineStats.ready = true;
       engineStats.version = BOOT.engine.version;
       engineStats.bootstrapCounts = {
         themes: BOOT.themes.length,
-        waypoints: BOOT.routeWaypoints.length,
-        landmarks: BOOT.routeLandmarks.length,
-        traffic: BOOT.ambientTraffic.length,
+        airports: BOOT.airports.length,
         pa: BOOT.paAnnouncements.length,
         stateLabels: BOOT.usStateLabels.length,
         hubs: BOOT.usAviationHubs.length
       };
 
+      setBoardOpen(isDesktopLayout());
       initMap();
+
+      const customReq = parseInitialTripFromUrl();
+      if (customReq) {
+        applyTrip(customReq, { updateUrl: false });
+      } else {
+        TRIP = BOOT.trip;
+        state.callsign = TRIP.flight;
+        hydrateTripUI();
+        renderTripLayers();
+      }
       applyTheme(state.themeKey);
+
+      // Unlock audio/speech on first user gesture
+      document.addEventListener('pointerdown', () => { state.userHasInteracted = true; }, { once: true });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeAllDrawers();
+      });
 
       const scrubber = document.getElementById('flightScrubber');
       scrubber.addEventListener('input', (e) => {
+        state.userHasInteracted = true;
+        setMastheadCompact(true);
         if (state.isPlayingSim) toggleTimePlay();
         state.isScrubbing = true;
         state.scrubFraction = Number(e.target.value) / 1000;
         updateFlightDisplay();
       });
+
+      const sidebarScroll = document.getElementById('sidebarScroll');
+      if (sidebarScroll) {
+        sidebarScroll.addEventListener('scroll', () => {
+          if (!isFinePointer && sidebarScroll.scrollTop > 12) setMastheadCompact(true);
+        }, { passive: true });
+      }
 
       window.addEventListener('resize', () => {
         if (map) map.invalidateSize();
@@ -1195,26 +1441,28 @@
 
       updateFlightDisplay();
       renderAmbientTraffic();
-      fetchNwsWeather('KPHX', 'Phx');
-      fetchNwsWeather('KIAD', 'Iad');
+      fetchNwsWeather(TRIP.origin.icao, 'Orig');
+      fetchNwsWeather(TRIP.destination.icao, 'Dest');
       pollLiveAdsb();
 
       setInterval(() => {
         if (!state.isPlayingSim) updateFlightDisplay();
       }, 2000);
       setInterval(() => {
-        if (!state.proxyUrl) renderAmbientTraffic();
-      }, 2500);
+        if (!state.liveAdsbData) renderAmbientTraffic();
+      }, 3000);
       setInterval(pollLiveAdsb, 12000);
       setInterval(() => {
-        fetchNwsWeather('KPHX', 'Phx');
-        fetchNwsWeather('KIAD', 'Iad');
+        if (TRIP) {
+          fetchNwsWeather(TRIP.origin.icao, 'Orig');
+          fetchNwsWeather(TRIP.destination.icao, 'Dest');
+        }
       }, 180000);
     } catch (err) {
-      console.error('skydrinking WASM boot failed:', err);
+      console.error('skydrinking v3 WASM boot failed:', err);
       const el = document.getElementById('valWasmEngine');
       if (el) el.textContent = 'WASM boot error';
-      showToast('Failed to load Rust/WASM radar core');
+      showToast('Failed to load Rust/WASM core');
     }
   }
 
