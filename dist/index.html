@@ -8,7 +8,7 @@
   <!-- Fonts: Barlow Condensed (Airport Wayfinding Signage), Space Grotesk (Terminal UI), Share Tech Mono & JetBrains Mono (Split-Flap Departure Board) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Share+Tech+Mono&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Share+Tech+Mono&family=Space+Grotesk:wght@400;500;600;700&family=Unbounded:wght@700;800;900&display=swap" rel="stylesheet" />
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -18,6 +18,7 @@
       theme: {
         extend: {
           fontFamily: {
+            display: ['"Unbounded"', '"Space Grotesk"', 'system-ui', 'sans-serif'],
             sans: ['"Space Grotesk"', 'system-ui', 'sans-serif'],
             signage: ['"Barlow Condensed"', 'system-ui', 'sans-serif'],
             board: ['"Share Tech Mono"', '"JetBrains Mono"', 'monospace'],
@@ -334,9 +335,9 @@
           <span class="text-base leading-none" aria-hidden="true">✈</span>
           <span class="text-[8px] font-extrabold tracking-widest mt-0.5">DEP</span>
         </div>
-        <div>
+        <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
-            <h1 class="font-signage font-extrabold text-lg sm:text-xl tracking-wide leading-none theme-gradient-text uppercase">
+            <h1 class="font-display font-black text-xl sm:text-2xl xl:text-[1.75rem] tracking-[-0.025em] leading-[1.15] pb-0.5 theme-gradient-text lowercase">
               get in nerd, we're skydrinking.
             </h1>
             <span id="headerFlightTitle" class="split-flap-box inline-flex items-center px-2.5 py-0.5 text-xs font-board font-bold text-amber-300 tracking-wider">
@@ -762,9 +763,9 @@
               </div>
               <div class="pt-2">
                 <div class="pass-barcode" aria-hidden="true"></div>
-                <div class="flex justify-between text-[9px] font-board text-slate-500 mt-1 tracking-widest">
-                  <span>UAL1017 // PHX-IAD</span>
-                  <span>GET IN NERD, WE'RE SKYDRINKING</span>
+                <div class="flex justify-between items-baseline gap-2 text-[9px] font-board text-slate-500 mt-1 tracking-widest">
+                  <span class="shrink-0">UAL1017 // PHX-IAD</span>
+                  <span class="font-display font-extrabold lowercase tracking-tight text-[10px] theme-gradient-text pb-0.5">get in nerd, we're skydrinking.</span>
                 </div>
               </div>
             </div>
