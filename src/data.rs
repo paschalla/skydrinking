@@ -79,11 +79,11 @@ pub struct MapLabel {
 }
 
 pub const THEMES: &[Theme] = &[
-    Theme { key: "skydrink", name: "Skydrink Neon", accent: "#f472b6", accent2: "#38bdf8", glow: "rgba(244, 114, 182, 0.55)", soft: "rgba(244, 114, 182, 0.16)", border: "rgba(244, 114, 182, 0.45)" },
-    Theme { key: "cyan", name: "Classic ATC Cyan", accent: "#38bdf8", accent2: "#10b981", glow: "rgba(56, 189, 248, 0.55)", soft: "rgba(56, 189, 248, 0.16)", border: "rgba(56, 189, 248, 0.45)" },
-    Theme { key: "bourbon", name: "Mile-High Bourbon", accent: "#f59e0b", accent2: "#fb7185", glow: "rgba(245, 158, 11, 0.55)", soft: "rgba(245, 158, 11, 0.16)", border: "rgba(245, 158, 11, 0.45)" },
-    Theme { key: "lime", name: "Night-Vision Lime", accent: "#a3e635", accent2: "#22d3ee", glow: "rgba(163, 230, 53, 0.55)", soft: "rgba(163, 230, 53, 0.16)", border: "rgba(163, 230, 53, 0.45)" },
-    Theme { key: "violet", name: "Midnight Cabin Violet", accent: "#a78bfa", accent2: "#e879f9", glow: "rgba(167, 139, 250, 0.55)", soft: "rgba(167, 139, 250, 0.16)", border: "rgba(167, 139, 250, 0.45)" },
+    Theme { key: "skydrink", name: "Afterhours Neon", accent: "#f472b6", accent2: "#38bdf8", glow: "rgba(244, 114, 182, 0.50)", soft: "rgba(244, 114, 182, 0.14)", border: "rgba(244, 114, 182, 0.38)" },
+    Theme { key: "radar", name: "Nocturne ATC", accent: "#38bdf8", accent2: "#fbbf24", glow: "rgba(56, 189, 248, 0.48)", soft: "rgba(56, 189, 248, 0.14)", border: "rgba(56, 189, 248, 0.38)" },
+    Theme { key: "bourbon", name: "First Class Amber", accent: "#f59e0b", accent2: "#fb7185", glow: "rgba(245, 158, 11, 0.48)", soft: "rgba(245, 158, 11, 0.14)", border: "rgba(245, 158, 11, 0.38)" },
+    Theme { key: "phosphor", name: "Scope Emerald", accent: "#34d399", accent2: "#22d3ee", glow: "rgba(52, 211, 153, 0.48)", soft: "rgba(52, 211, 153, 0.14)", border: "rgba(52, 211, 153, 0.38)" },
+    Theme { key: "violet", name: "Red-Eye Violet", accent: "#a78bfa", accent2: "#f472b6", glow: "rgba(167, 139, 250, 0.48)", soft: "rgba(167, 139, 250, 0.14)", border: "rgba(167, 139, 250, 0.38)" },
 ];
 
 pub const AIRPORT_PHX: Airport = Airport { icao: "KPHX", iata: "PHX", name: "Phoenix Sky Harbor Intl", lat: 33.4343, lon: -112.0116, elev_ft: 1135.0, gate: "Terminal 4 • Gate E9" };
@@ -330,4 +330,22 @@ pub const US_AVIATION_HUBS: &[MapLabel] = &[
     MapLabel { code: "JFK", lat: 40.64, lon: -73.78 },
     MapLabel { code: "MIA", lat: 25.79, lon: -80.29 },
     MapLabel { code: "SEA", lat: 47.45, lon: -122.31 },
+];
+
+pub const EXTRA_US_LANDMARKS: &[Landmark] = &[
+    Landmark { id: "grand-canyon", name: "Grand Canyon, AZ", emoji: "🏜️", lat: 36.10, lon: -112.11, f: 0.0, side: "WINDOW SEAT", vibe: "A mile-deep slice of geologic time right beneath the wings." },
+    Landmark { id: "monument-valley", name: "Monument Valley, UT/AZ", emoji: "🗿", lat: 36.99, lon: -110.10, f: 0.0, side: "WINDOW SEAT", vibe: "Classic western sandstone buttes glowing amber from FL350." },
+    Landmark { id: "pikes-peak", name: "Front Range & Pikes Peak, CO", emoji: "🏔️", lat: 38.84, lon: -105.04, f: 0.0, side: "WINDOW SEAT", vibe: "Rocky Mountain crestline dividing plains from high desert." },
+    Landmark { id: "golden-gate", name: "Golden Gate Bridge, CA", emoji: "🌉", lat: 37.82, lon: -122.48, f: 0.0, side: "WINDOW SEAT", vibe: "Fog-draped Pacific gatekeeper over San Francisco Bay." },
+    Landmark { id: "lake-tahoe", name: "Lake Tahoe, CA/NV", emoji: "💎", lat: 39.09, lon: -120.03, f: 0.0, side: "WINDOW SEAT", vibe: "Sapphire alpine bowl wedged in the Sierra Nevada." },
+    Landmark { id: "yellowstone", name: "Yellowstone Plateau, WY", emoji: "🌋", lat: 44.43, lon: -110.59, f: 0.0, side: "WINDOW SEAT", vibe: "Supervolcano basin dotted with thermal lakes and pines." },
+    Landmark { id: "rainier", name: "Mount Rainier, WA", emoji: "🗻", lat: 46.85, lon: -121.76, f: 0.0, side: "WINDOW SEAT", vibe: "Glacier-crowned Cascade giant punching above the cloud deck." },
+    Landmark { id: "chicago", name: "Chicago Skyline & Lake Michigan", emoji: "🏙️", lat: 41.88, lon: -87.62, f: 0.0, side: "WINDOW SEAT", vibe: "Straight-edge street grid crashing into an inland sea." },
+    Landmark { id: "niagara", name: "Niagara Falls, NY/ON", emoji: "💦", lat: 43.09, lon: -79.07, f: 0.0, side: "WINDOW SEAT", vibe: "Misty river plunge connecting Lake Erie and Lake Ontario." },
+    Landmark { id: "statue-liberty", name: "Manhattan & Statue of Liberty", emoji: "🗽", lat: 40.69, lon: -74.04, f: 0.0, side: "WINDOW SEAT", vibe: "Island skyline sparkle on final into the NYC metroplex." },
+    Landmark { id: "smokies", name: "Great Smoky Mountains, TN/NC", emoji: "🌫️", lat: 35.61, lon: -83.49, f: 0.0, side: "WINDOW SEAT", vibe: "Blue-hazed Appalachian folds rolling toward the Piedmont." },
+    Landmark { id: "everglades", name: "Everglades River of Grass, FL", emoji: "🐊", lat: 25.75, lon: -80.93, f: 0.0, side: "WINDOW SEAT", vibe: "Emerald sawgrass channels glittering before South Florida approach." },
+    Landmark { id: "cape-canaveral", name: "Space Coast / Cape Canaveral", emoji: "🚀", lat: 28.57, lon: -80.65, f: 0.0, side: "WINDOW SEAT", vibe: "Rocket pads and barrier islands along the Atlantic surf." },
+    Landmark { id: "big-bend", name: "Big Bend & Rio Grande, TX", emoji: "🌵", lat: 29.25, lon: -103.25, f: 0.0, side: "WINDOW SEAT", vibe: "Chihuahuan desert canyons curving along the border." },
+    Landmark { id: "lake-powell", name: "Lake Powell & Glen Canyon", emoji: "🏞️", lat: 37.07, lon: -111.24, f: 0.0, side: "WINDOW SEAT", vibe: "Electric turquoise fingers carved through red slickrock." },
 ];

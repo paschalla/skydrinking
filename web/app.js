@@ -230,6 +230,7 @@
       return;
     }
     closeAllDrawers();
+    hidePaBanner();
     state.openDrawer = name;
     engineStats.openDrawer = name;
     const cap = name.charAt(0).toUpperCase() + name.slice(1);
@@ -388,21 +389,29 @@
     const alt = frame ? Math.round(frame.altFt || 0) : 0;
     const gs = frame ? Math.round(frame.gsMph || 0) : 0;
     const rem = frame ? Math.round(frame.distRemMi || 0) : 0;
-    const eta = frame && frame.hudEta ? frame.hudEta.replace(/^ETA\s*/i, '') : 'soon';
-    const lm = frame && frame.nextLandmark ? frame.nextLandmark : null;
-    const side = lm && lm.side ? lm.side.toLowerCase().replace(' seat', '') : 'window';
+    const isLandedLive = Boolean(frame && frame.useLive && alt <= 150 && rem <= 15);
+    const isGroundOrigin = Boolean(frame && frame.useLive && alt <= 150 && rem > 15);
+    const phase = isLandedLive ? 'landed' : (isGroundOrigin ? 'boarding' : (frame ? frame.phaseKey : 'cruise'));
     const wx = state.wxDestSummary ? ` Looks like ${state.wxDestSummary} waiting for us in ${dest}.` : '';
 
-    if (frame && (frame.phaseKey === 'preflight' || frame.phaseKey === 'boarding' || frame.phaseKey === 'inbound')) {
+    if (phase === 'preflight' || phase === 'boarding' || phase === 'inbound') {
       return `Folks, flight deck here on ${cs}—cockpit ACARS just sneezed on us so I'm winging this off the backup steam gauges. We're getting set up at ${orig} for the run over to ${dest}, so grab your pre-departure beverage and settle in.${wx}`;
     }
-    if (frame && frame.phaseKey === 'landed') {
-      return `Folks, captain here—cockpit AI radio took a quick coffee break, so you've got me on the backup mic. Welcome to ${dest} on ${cs}, hope the sky drinks treated you right, and watch your step heading out the jetbridge.${wx}`;
+    if (phase === 'landed') {
+      return `Folks, captain here—cockpit AI radio took a quick coffee break, so you've got me on the backup mic. Welcome to ${dest} on ${cs}, we're rolling in toward the gate, hope the sky drinks treated you right, and watch your step heading out the jetbridge.${wx}`;
     }
+    const rawEta = frame && frame.hudEta ? frame.hudEta.replace(/^ETA\s*/i, '').trim() : '';
+    const etaBit = rawEta && !/destination|landed|arrived/i.test(rawEta) ? `, looking at ${rawEta} left` : '';
+    const remBit = rem === 1 ? '1 mile' : `${rem.toLocaleString('en-US')} miles`;
+    const lm = frame && frame.nextLandmark ? frame.nextLandmark : null;
+    const lmSideRaw = lm && lm.side ? lm.side.toLowerCase() : '';
+    const sidePhrase = lmSideRaw.includes('both')
+      ? 'either window'
+      : `the ${lmSideRaw.replace(/\s*seat/g, '').trim() || 'window'} side`;
     const sight = lm
-      ? ` If you peek out the ${side} side you'll catch ${lm.name} about ${Math.round(lm.distMi)} miles out.`
+      ? ` If you peek out ${sidePhrase} you'll catch ${lm.name} about ${Math.round(lm.distMi)} miles out.`
       : '';
-    return `Folks, flight deck here—cockpit AI intercom just hit a little static so I'm reading straight off the backup gauges. We're cruising at ${alt.toLocaleString('en-US')} feet doing ${gs} miles an hour with ${rem.toLocaleString('en-US')} miles to go into ${dest}, looking at ${eta} left.${sight}${wx}`;
+    return `Folks, flight deck here—cockpit AI intercom just hit a little static so I'm reading straight off the backup gauges. We're cruising at ${alt.toLocaleString('en-US')} feet doing ${gs} miles an hour with ${remBit} to go into ${dest}${etaBit}.${sight}${wx}`;
   }
 
   function announcePa(message, opts = {}) {
@@ -428,6 +437,14 @@
     }
 
     const f = state.lastFrame;
+    const altFtNow = Math.round(f.altFt || 0);
+    const remMiNow = Math.round(f.distRemMi || 0);
+    const landedOnLive = Boolean(f.useLive && altFtNow <= 150 && remMiNow <= 15);
+    const groundOriginLive = Boolean(f.useLive && altFtNow <= 150 && remMiNow > 15);
+    const effectivePhaseKey = landedOnLive ? 'landed' : (groundOriginLive ? 'boarding' : f.phaseKey);
+    const effectivePhaseLabel = landedOnLive
+      ? `On Ground at ${TRIP.destination.iata} — Taxiing to Gate`
+      : (groundOriginLive ? `On Ground at ${TRIP.origin.iata} — Pre-Takeoff` : f.phaseLabel);
     const payload = {
       flight: state.callsign,
       from: TRIP.origin.iata,
@@ -435,12 +452,12 @@
       to: TRIP.destination.iata,
       toName: TRIP.destination.city || TRIP.destination.name,
       aircraft: (f.liveType || TRIP.aircraft) + (f.liveReg ? ` (${f.liveReg})` : ''),
-      phaseKey: f.phaseKey,
-      phaseLabel: f.phaseLabel,
-      altFt: Math.round(f.altFt || 0),
+      phaseKey: effectivePhaseKey,
+      phaseLabel: effectivePhaseLabel,
+      altFt: altFtNow,
       gsMph: Math.round(f.gsMph || 0),
       hdgDeg: Math.round(f.hdg || 0),
-      distRemMi: Math.round(f.distRemMi || 0),
+      distRemMi: remMiNow,
       etaText: f.hudEta,
       region: f.regionText,
       drinkStatus: f.drinkStatus,

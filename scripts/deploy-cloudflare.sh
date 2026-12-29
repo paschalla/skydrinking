@@ -60,9 +60,10 @@ else
   echo "[pages] Project '${PROJECT}' already exists."
 fi
 
-echo "[wrangler] Deploying '${SRC_DIR}' to '${PROJECT}'..."
+echo "[wrangler] Deploying '${SRC_DIR}' (+ functions/) to '${PROJECT}'..."
+cd "$REPO_ROOT"
 CLOUDFLARE_API_TOKEN="$CF_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="$ACCT" \
-  npx --yes wrangler@3 pages deploy "$SRC_DIR" \
+  npx --yes wrangler@3 pages deploy dist \
   --project-name="$PROJECT" \
   --branch=main \
   --commit-dirty=true
