@@ -1,23 +1,27 @@
 # get in nerd, we're skydrinking.
 
-Live **UAL1017** (PHX → IAD) flight radar console, deployed at **[https://skydrinking.cargoship.lol](https://skydrinking.cargoship.lol)** and powered by a **Rust/WebAssembly** core (`skydrinking-core`) for the gag and zero-GC telemetry math.
+Live **Rust/WebAssembly** flight radar toy deployed at **[https://skydrinking.cargoship.lol](https://skydrinking.cargoship.lol)** — defaults to **UAL1017** (`PHX → IAD`), and works for **any friend's flight** via URL query parameters or the **Flight** drawer.
 
-## Architecture
+## Shareable Friend-Flight URLs
 
-- **`src/data.rs`** — US vector coastline/water/state geometry, airports, schedule, filed route waypoints, 10 window-seat landmarks, 5 themes, ambient traffic, and PA announcements.
-- **`src/geo.rs`** — Haversine distance, forward bearing, piecewise corridor interpolation, vertical flight profile (FL290), and SVG path generation.
-- **`src/engine.rs`** — Flight frame computation, NWS surface weather decoder (`VFR`/`MVFR`/`IFR`/`LIFR`), `adsb.lol` & OpenSky parsers, ambient traffic orbital stepper, and callsign sanitization.
-- **`src/lib.rs`** — Safe `thread_local!` UTF-8 JSON WASM ABI exports + unit tests.
-- **`web/`** — Thin HTML/CSS/Leaflet UI shell (`index.html`, `app.js`, `_headers`) that hydrates geometry and runs every telemetry tick inside `skydrinking_core.wasm`.
-- **`legacy/v1-original.html`** — Verbatim original single-file HTML deployed immediately as v1.
+```text
+https://skydrinking.cargoship.lol/?flight=DAL42&from=LAX&to=JFK
+https://skydrinking.cargoship.lol/?flight=SWA123&from=DEN&to=MIA&theme=bourbon
+```
+
+Supported params: `flight`, `from`, `to`, `dep`, `arr`, `dgate`, `agate`, `aircraft`, `theme` (`skydrink`, `radar`, `bourbon`, `phosphor`, `violet`), `mute=1`.
+
+## Architecture (v3)
+
+- **`src/airports.rs`** — 115+ US & international airport catalog with IATA/ICAO lookup & search.
+- **`src/geo.rs`** — Spherical great-circle (`slerp`) routing, haversine/bearing math, dynamic vertical profile & SVG path builder.
+- **`src/engine.rs`** — Dynamic trip resolver, flight frame telemetry engine, NWS decoder, `adsb.lol` (incl. tail `reg`/`acType`) & OpenSky parsers, and PA announcement generator.
+- **`functions/api/adsb/[[path]].js`** — Cloudflare Pages Function allowlisted proxy for live CORS-free `api.adsb.lol` tracking.
+- **`web/`** — Calm dark-HUD shell with full-width dynamic `Unbounded` 900 masthead, 3 collapsible drawers (`Flight`, `Map`, `vibes, bro`), collapsible board/scrubber, and PA chime + Web Speech TTS.
 
 ## Local Build & Deploy
 
 ```bash
-./scripts/build.sh              # runs cargo test + wasm32 release build -> dist/
-./scripts/deploy-cloudflare.sh  # deploys dist/ to Cloudflare Pages (skydrinking.cargoship.lol)
+./scripts/build.sh              # cargo test + wasm32 release -> dist/
+./scripts/deploy-cloudflare.sh  # deploys dist/ + functions/ to Cloudflare Pages
 ```
-
-## QA
-
-See [QA_RUBRIC.md](./QA_RUBRIC.md) for the R1–R7 end-to-end verification checklist.
