@@ -35,6 +35,13 @@
     openDrawer: null,
     adsbSource: 'proxy',
     paHistory: [],
+    lastPaSource: null,
+    lastPaModel: null,
+    lastPaError: null,
+    paInFlight: false,
+    chatRoom: 'UAL1017',
+    chatCount: 0,
+    chatStatus: 'idle',
     bootstrapCounts: {}
   };
   window.__SKYDRINKING_ENGINE__ = engineStats;
@@ -118,7 +125,7 @@
   }
 
   async function loadWasmCore() {
-    const resp = await fetch('./skydrinking_core.wasm?v=3');
+    const resp = await fetch('./skydrinking_core.wasm?v=3.1');
     if (!resp.ok) throw new Error(`Failed to fetch WASM (${resp.status})`);
     const bytes = await resp.arrayBuffer();
     engineStats.wasmBytes = bytes.byteLength;
@@ -156,9 +163,22 @@
     paVoiceEnabled: true,
     muted: urlParams.get('mute') === '1',
     userHasInteracted: false,
+    lastFrame: null,
+    wxOrigSummary: '',
+    wxDestSummary: '',
+    paInFlight: false,
+    paVariation: 0,
+    lastAutoPaMs: 0,
     lastPhaseKey: null,
     lastLiveLocked: false,
-    lastLiveAnnounceMs: 0
+    announced100Mi: false,
+    lastAnnouncedLandmarkId: null,
+    chatNick: '',
+    chatMessages: [],
+    chatLastId: 0,
+    chatLoadedRoom: '',
+    chatPolling: false,
+    chatPollTick: 0
   };
 
   const BASE_MAPS = [
@@ -195,7 +215,7 @@
   function closeAllDrawers() {
     state.openDrawer = null;
     engineStats.openDrawer = null;
-    ['flight', 'map', 'vibes'].forEach((name) => {
+    ['flight', 'map', 'chat', 'vibes'].forEach((name) => {
       const cap = name.charAt(0).toUpperCase() + name.slice(1);
       const panel = document.getElementById(`drawer${cap}`);
       const btn = document.getElementById(`btnOpen${cap}`);
@@ -217,6 +237,14 @@
     const btn = document.getElementById(`btnOpen${cap}`);
     if (panel) panel.classList.remove('hidden');
     if (btn) btn.setAttribute('aria-expanded', 'true');
+    if (name === 'chat') {
+      setChatUnread(false);
+      pollChatMessages(state.chatLoadedRoom !== getActiveChatRoom());
+      setTimeout(() => {
+        const focusEl = state.chatNick ? document.getElementById('chatTextInput') : document.getElementById('chatNickInput');
+        if (focusEl) focusEl.focus();
+      }, 40);
+    }
   }
 
   function setBoardOpen(open) {
@@ -317,7 +345,7 @@
     banner.classList.remove('opacity-0', '-translate-y-2');
     banner.classList.add('opacity-100', 'translate-y-0');
     clearTimeout(paBannerTimeout);
-    paBannerTimeout = setTimeout(hidePaBanner, 5500);
+    paBannerTimeout = setTimeout(hidePaBanner, 11000);
   }
 
   function hidePaBanner() {
@@ -327,22 +355,399 @@
     banner.classList.remove('opacity-100', 'translate-y-0');
   }
 
+  function setPaLoadingUI(loading) {
+    state.paInFlight = loading;
+    engineStats.paInFlight = loading;
+    const quickBtn = document.getElementById('btnQuickPa');
+    const quickIcon = document.getElementById('quickPaIcon');
+    const drawerBtn = document.getElementById('btnDrawerPa');
+    if (quickBtn) quickBtn.disabled = loading;
+    if (quickIcon) quickIcon.textContent = loading ? '⏳' : '🔔';
+    if (drawerBtn) {
+      drawerBtn.disabled = loading;
+      drawerBtn.textContent = loading ? '✈️ Flight deck keying mic...' : '🔔 Ding & Announce';
+    }
+  }
+
+  function setPaSourceBadge(source) {
+    const badge = document.getElementById('paSourceBadge');
+    if (!badge) return;
+    if (source === 'workers-ai') {
+      badge.textContent = '⚡ LIVE AI';
+      badge.className = 'px-1.5 py-0.5 rounded text-[9px] font-board bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 truncate';
+    } else {
+      badge.textContent = '📻 BACKUP PA';
+      badge.className = 'px-1.5 py-0.5 rounded text-[9px] font-board bg-amber-500/15 border border-amber-400/35 text-amber-200 truncate';
+    }
+  }
+
+  function buildPilotFallbackPa(frame) {
+    const cs = state.callsign || (TRIP ? TRIP.flight : 'this flight');
+    const orig = TRIP ? TRIP.origin.iata : 'origin';
+    const dest = TRIP ? TRIP.destination.iata : 'destination';
+    const alt = frame ? Math.round(frame.altFt || 0) : 0;
+    const gs = frame ? Math.round(frame.gsMph || 0) : 0;
+    const rem = frame ? Math.round(frame.distRemMi || 0) : 0;
+    const eta = frame && frame.hudEta ? frame.hudEta.replace(/^ETA\s*/i, '') : 'soon';
+    const lm = frame && frame.nextLandmark ? frame.nextLandmark : null;
+    const side = lm && lm.side ? lm.side.toLowerCase().replace(' seat', '') : 'window';
+    const wx = state.wxDestSummary ? ` Looks like ${state.wxDestSummary} waiting for us in ${dest}.` : '';
+
+    if (frame && (frame.phaseKey === 'preflight' || frame.phaseKey === 'boarding' || frame.phaseKey === 'inbound')) {
+      return `Folks, flight deck here on ${cs}—cockpit ACARS just sneezed on us so I'm winging this off the backup steam gauges. We're getting set up at ${orig} for the run over to ${dest}, so grab your pre-departure beverage and settle in.${wx}`;
+    }
+    if (frame && frame.phaseKey === 'landed') {
+      return `Folks, captain here—cockpit AI radio took a quick coffee break, so you've got me on the backup mic. Welcome to ${dest} on ${cs}, hope the sky drinks treated you right, and watch your step heading out the jetbridge.${wx}`;
+    }
+    const sight = lm
+      ? ` If you peek out the ${side} side you'll catch ${lm.name} about ${Math.round(lm.distMi)} miles out.`
+      : '';
+    return `Folks, flight deck here—cockpit AI intercom just hit a little static so I'm reading straight off the backup gauges. We're cruising at ${alt.toLocaleString('en-US')} feet doing ${gs} miles an hour with ${rem.toLocaleString('en-US')} miles to go into ${dest}, looking at ${eta} left.${sight}${wx}`;
+  }
+
   function announcePa(message, opts = {}) {
     if (!message) return;
     const ticker = document.getElementById('paTickerText');
     if (ticker) ticker.textContent = message;
-    engineStats.paHistory.push({ ts: Date.now(), text: message });
+    engineStats.paHistory.push({ ts: Date.now(), source: opts.source || 'live', text: message });
     if (engineStats.paHistory.length > 20) engineStats.paHistory.shift();
     if (opts.banner !== false) showPaBanner(message);
     if (opts.chime !== false) playTerminalChime();
     if (opts.speak) speakPa(message);
   }
 
+  async function requestLivePilotPa(triggerReason = 'manual_button', opts = {}) {
+    const manual = Boolean(opts.manual);
+    if (!TRIP || !state.lastFrame) return;
+    if (state.paInFlight) return;
+    const now = Date.now();
+    if (!manual) {
+      if (state.isScrubbing || state.isPlayingSim) return;
+      if (now - state.lastAutoPaMs < 120000) return;
+      state.lastAutoPaMs = now;
+    }
+
+    const f = state.lastFrame;
+    const payload = {
+      flight: state.callsign,
+      from: TRIP.origin.iata,
+      fromName: TRIP.origin.city || TRIP.origin.name,
+      to: TRIP.destination.iata,
+      toName: TRIP.destination.city || TRIP.destination.name,
+      aircraft: (f.liveType || TRIP.aircraft) + (f.liveReg ? ` (${f.liveReg})` : ''),
+      phaseKey: f.phaseKey,
+      phaseLabel: f.phaseLabel,
+      altFt: Math.round(f.altFt || 0),
+      gsMph: Math.round(f.gsMph || 0),
+      hdgDeg: Math.round(f.hdg || 0),
+      distRemMi: Math.round(f.distRemMi || 0),
+      etaText: f.hudEta,
+      region: f.regionText,
+      drinkStatus: f.drinkStatus,
+      nextLandmark: f.nextLandmark ? f.nextLandmark.name : '',
+      nextLandmarkSide: f.nextLandmark ? f.nextLandmark.side : '',
+      nextLandmarkDistMi: f.nextLandmark ? Math.round(f.nextLandmark.distMi) : null,
+      destWx: state.wxDestSummary || '',
+      trigger: triggerReason,
+      isLive: Boolean(f.useLive),
+      variation: ++state.paVariation
+    };
+
+    setPaLoadingUI(true);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 8500);
+    try {
+      const res = await fetch('/api/pa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ac.signal
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data && data.ok && data.text) {
+        engineStats.lastPaSource = 'workers-ai';
+        engineStats.lastPaModel = data.model || 'workers-ai';
+        engineStats.lastPaError = null;
+        setPaSourceBadge('workers-ai');
+        announcePa(data.text, {
+          chime: true,
+          speak: state.paVoiceEnabled,
+          banner: true,
+          source: 'workers-ai'
+        });
+        return;
+      }
+      throw new Error(data.reason || data.error || `HTTP ${res.status}`);
+    } catch (err) {
+      const errMsg = err && err.name === 'AbortError'
+        ? 'timeout'
+        : String(err && err.message ? err.message : 'intercom_error').slice(0, 80);
+      engineStats.lastPaSource = 'fallback';
+      engineStats.lastPaModel = null;
+      engineStats.lastPaError = errMsg;
+      setPaSourceBadge('fallback');
+      const fallbackText = buildPilotFallbackPa(f);
+      announcePa(fallbackText, {
+        chime: true,
+        speak: state.paVoiceEnabled,
+        banner: true,
+        source: 'fallback'
+      });
+      showToast(`✈️ Cockpit AI hiccup — backup PA active (${errMsg})`);
+    } finally {
+      clearTimeout(timer);
+      setPaLoadingUI(false);
+    }
+  }
+
   function triggerPaAnnouncement() {
     state.userHasInteracted = true;
-    if (!PA_ANNOUNCEMENTS.length) return;
-    paIdx = (paIdx + 1) % PA_ANNOUNCEMENTS.length;
-    announcePa(PA_ANNOUNCEMENTS[paIdx], { chime: true, speak: state.paVoiceEnabled, banner: true });
+    requestLivePilotPa('manual_button', { manual: true });
+  }
+
+  // ==================== CABIN SHOUTBOX (NO CREDENTIALS) ====================
+  function getActiveChatRoom() {
+    const raw = (state.callsign || (TRIP ? TRIP.flight : 'UAL1017') || 'UAL1017')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 10);
+    return raw.length >= 2 ? raw : 'UAL1017';
+  }
+
+  function setChatUnread(unread) {
+    const dot = document.getElementById('chatUnreadDot');
+    if (dot) dot.classList.toggle('hidden', !unread);
+  }
+
+  function setChatSyncLabel(text, ok = true) {
+    const el = document.getElementById('chatSyncStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.className = ok ? 'text-[10px] font-board text-emerald-400' : 'text-[10px] font-board text-amber-300';
+  }
+
+  function syncChatNickUI() {
+    const nickRow = document.getElementById('chatNickRow');
+    const chipRow = document.getElementById('chatNickChipRow');
+    const label = document.getElementById('chatNickLabel');
+    const input = document.getElementById('chatNickInput');
+    if (!nickRow || !chipRow) return;
+    if (state.chatNick) {
+      nickRow.classList.add('hidden');
+      chipRow.classList.remove('hidden');
+      if (label) label.textContent = state.chatNick;
+    } else {
+      nickRow.classList.remove('hidden');
+      chipRow.classList.add('hidden');
+      if (input) input.value = '';
+    }
+  }
+
+  function setChatNick(raw) {
+    const clean = String(raw || '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!clean) return false;
+    state.chatNick = clean;
+    try { localStorage.setItem('skydrinking_nick', clean); } catch (_e) { /* ignore private mode */ }
+    syncChatNickUI();
+    return true;
+  }
+
+  function saveChatNickFromInput() {
+    const input = document.getElementById('chatNickInput');
+    if (!input) return;
+    if (setChatNick(input.value)) {
+      const msgEl = document.getElementById('chatTextInput');
+      if (msgEl) msgEl.focus();
+    } else {
+      showToast('Pick a nickname (1–20 chars)');
+    }
+  }
+
+  function editChatNick() {
+    const nickRow = document.getElementById('chatNickRow');
+    const chipRow = document.getElementById('chatNickChipRow');
+    const input = document.getElementById('chatNickInput');
+    if (nickRow) nickRow.classList.remove('hidden');
+    if (chipRow) chipRow.classList.add('hidden');
+    if (input) {
+      input.value = state.chatNick || '';
+      input.focus();
+      input.select();
+    }
+  }
+
+  function formatChatTime(tsMs) {
+    try {
+      return new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function renderChatMessages(autoScroll = false) {
+    const box = document.getElementById('chatMessages');
+    if (!box) return;
+    const wasNearBottom = autoScroll || (box.scrollHeight - box.scrollTop - box.clientHeight < 48);
+    box.textContent = '';
+
+    if (!state.chatMessages.length) {
+      const empty = document.createElement('div');
+      empty.className = 'text-[11px] text-slate-500 text-center py-8 px-2';
+      empty.textContent = `Quiet cabin on ${getActiveChatRoom()}. Pick a nickname and say hi!`;
+      box.appendChild(empty);
+      return;
+    }
+
+    const myNickLower = (state.chatNick || '').toLowerCase();
+    state.chatMessages.forEach((m) => {
+      const isMe = myNickLower && String(m.nick || '').toLowerCase() === myNickLower;
+      const row = document.createElement('div');
+      row.className = isMe
+        ? 'rounded-lg px-2.5 py-1.5 bg-white/[0.06] border border-white/10'
+        : 'rounded-lg px-2.5 py-1.5 bg-radar-panel/80 border border-radar-border';
+
+      const meta = document.createElement('div');
+      meta.className = 'flex items-baseline justify-between gap-2 mb-0.5';
+
+      const nickEl = document.createElement('span');
+      nickEl.className = isMe ? 'text-[11px] font-bold theme-text truncate' : 'text-[11px] font-bold text-slate-200 truncate';
+      nickEl.textContent = String(m.nick || 'anon');
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'text-[9px] font-board text-slate-500 shrink-0 tabular';
+      timeEl.textContent = formatChatTime(m.ts);
+
+      meta.appendChild(nickEl);
+      meta.appendChild(timeEl);
+
+      const body = document.createElement('div');
+      body.className = 'text-xs text-slate-200 leading-snug break-words';
+      body.textContent = String(m.text || '');
+
+      row.appendChild(meta);
+      row.appendChild(body);
+      box.appendChild(row);
+    });
+
+    if (wasNearBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  function resetChatForRoom() {
+    const room = getActiveChatRoom();
+    engineStats.chatRoom = room;
+    const badge = document.getElementById('chatRoomBadge');
+    if (badge) badge.textContent = room;
+    if (state.chatLoadedRoom !== room) {
+      state.chatMessages = [];
+      state.chatLastId = 0;
+      state.chatLoadedRoom = '';
+      setChatUnread(false);
+      renderChatMessages(true);
+    }
+  }
+
+  async function pollChatMessages(forceFull = false) {
+    if (state.chatPolling) return;
+    const room = getActiveChatRoom();
+    engineStats.chatRoom = room;
+    const badge = document.getElementById('chatRoomBadge');
+    if (badge) badge.textContent = room;
+
+    const fullLoad = forceFull || state.chatLoadedRoom !== room;
+    const after = fullLoad ? 0 : state.chatLastId;
+
+    state.chatPolling = true;
+    try {
+      const res = await fetch(`/api/chat?room=${encodeURIComponent(room)}&limit=60&after=${after}`, {
+        headers: { Accept: 'application/json' }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+      const incoming = Array.isArray(data.messages) ? data.messages : [];
+      if (fullLoad) {
+        state.chatMessages = incoming.slice(-80);
+        state.chatLastId = state.chatMessages.length ? state.chatMessages[state.chatMessages.length - 1].id : 0;
+        state.chatLoadedRoom = room;
+        renderChatMessages(true);
+      } else if (incoming.length) {
+        const seen = new Set(state.chatMessages.map((m) => m.id));
+        let added = 0;
+        incoming.forEach((m) => {
+          if (!seen.has(m.id)) {
+            state.chatMessages.push(m);
+            added += 1;
+          }
+        });
+        if (state.chatMessages.length > 80) state.chatMessages = state.chatMessages.slice(-80);
+        if (state.chatMessages.length) state.chatLastId = state.chatMessages[state.chatMessages.length - 1].id;
+        if (added > 0) {
+          renderChatMessages(false);
+          if (state.openDrawer !== 'chat') setChatUnread(true);
+        }
+      }
+      engineStats.chatCount = state.chatMessages.length;
+      engineStats.chatStatus = 'live';
+      setChatSyncLabel('Live', true);
+    } catch (_err) {
+      engineStats.chatStatus = 'offline';
+      setChatSyncLabel('Offline', false);
+    } finally {
+      state.chatPolling = false;
+    }
+  }
+
+  async function handleChatSubmit(event) {
+    event.preventDefault();
+    state.userHasInteracted = true;
+
+    const nickInput = document.getElementById('chatNickInput');
+    const nickRow = document.getElementById('chatNickRow');
+    if ((!state.chatNick || (nickRow && !nickRow.classList.contains('hidden'))) && nickInput && nickInput.value.trim()) {
+      setChatNick(nickInput.value);
+    }
+    if (!state.chatNick) {
+      showToast('Pick a nickname first!');
+      if (nickInput) nickInput.focus();
+      return;
+    }
+
+    const textInput = document.getElementById('chatTextInput');
+    const sendBtn = document.getElementById('chatSendBtn');
+    const text = (textInput ? textInput.value : '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+    if (!text) return;
+
+    const room = getActiveChatRoom();
+    if (sendBtn) sendBtn.disabled = true;
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room, nick: state.chatNick, text })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.message) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      if (!state.chatMessages.some((m) => m.id === data.message.id)) {
+        state.chatMessages.push(data.message);
+        if (state.chatMessages.length > 80) state.chatMessages = state.chatMessages.slice(-80);
+      }
+      state.chatLastId = Math.max(state.chatLastId, data.message.id);
+      state.chatLoadedRoom = room;
+      engineStats.chatCount = state.chatMessages.length;
+      engineStats.chatStatus = 'live';
+      setChatSyncLabel('Live', true);
+      if (textInput) textInput.value = '';
+      renderChatMessages(true);
+      if (textInput) textInput.focus();
+    } catch (err) {
+      showToast(`Shoutbox: ${err.message || 'Could not send'}`);
+    } finally {
+      if (sendBtn) sendBtn.disabled = false;
+    }
   }
 
   function togglePaVoice(enabled) {
@@ -819,16 +1224,39 @@
       `;
     }).join('');
 
-    // Auto PA chime + TTS on genuine phase change or live transponder lock
+    state.lastFrame = frame;
+
+    // Chattier live AI Pilot PA auto-triggers (phase change, live lock, 100mi out, approaching landmark)
     if (!state.isScrubbing && !state.isPlayingSim) {
-      if (state.lastPhaseKey !== null && frame.phaseKey !== state.lastPhaseKey) {
-        announcePa(frame.paAnnouncement, { chime: true, speak: state.paVoiceEnabled, banner: true });
-      } else if (!state.lastLiveLocked && frame.useLive && Date.now() - state.lastLiveAnnounceMs > 30000) {
-        state.lastLiveAnnounceMs = Date.now();
-        announcePa(frame.paAnnouncement, { chime: true, speak: state.paVoiceEnabled, banner: true });
+      if (state.lastPhaseKey === null) {
+        state.lastPhaseKey = frame.phaseKey;
+        state.lastLiveLocked = frame.useLive;
+        state.announced100Mi = frame.distRemMi <= 100;
+        state.lastAnnouncedLandmarkId = frame.nextLandmark && frame.nextLandmark.distMi <= 45 ? frame.nextLandmark.id : null;
+      } else {
+        let triggerReason = null;
+        if (frame.phaseKey !== state.lastPhaseKey) {
+          triggerReason = `phase_change_${frame.phaseKey}`;
+        } else if (!state.lastLiveLocked && frame.useLive) {
+          triggerReason = 'live_transponder_lock';
+        } else if (!state.announced100Mi && frame.distRemMi > 10 && frame.distRemMi <= 100) {
+          state.announced100Mi = true;
+          triggerReason = '100_miles_out';
+        } else if (
+          frame.nextLandmark &&
+          frame.nextLandmark.distMi <= 45 &&
+          frame.nextLandmark.id !== state.lastAnnouncedLandmarkId
+        ) {
+          state.lastAnnouncedLandmarkId = frame.nextLandmark.id;
+          triggerReason = `approaching_${frame.nextLandmark.id}`;
+        }
+
+        state.lastPhaseKey = frame.phaseKey;
+        state.lastLiveLocked = frame.useLive;
+        if (triggerReason) {
+          requestLivePilotPa(triggerReason, { manual: false });
+        }
       }
-      state.lastPhaseKey = frame.phaseKey;
-      state.lastLiveLocked = frame.useLive;
     }
 
     lastShareText = frame.shareStatusText;
@@ -851,6 +1279,9 @@
       const catEl = document.getElementById(`wx${slot}Cat`);
       catEl.textContent = w.cat;
       catEl.className = `px-1.5 py-0.5 rounded text-[10px] font-board font-bold border ${w.catClass}`;
+      const wxBits = [w.tempDisplay, w.condition, w.windDisplay ? `winds ${w.windDisplay}` : ''].filter((x) => x && x !== 'N/A' && x !== '--°F');
+      if (slot === 'Orig') state.wxOrigSummary = wxBits.join(', ');
+      if (slot === 'Dest') state.wxDestSummary = wxBits.join(', ');
     } catch (_err) {
       document.getElementById(`wx${slot}Cond`).textContent = 'NWS station unavailable';
     }
@@ -1103,12 +1534,18 @@
     state.planeTrail = [];
     state.lastPhaseKey = null;
     state.lastLiveLocked = false;
+    state.announced100Mi = false;
+    state.lastAnnouncedLandmarkId = null;
+    state.wxOrigSummary = '';
+    state.wxDestSummary = '';
     state.isScrubbing = false;
     if (state.isPlayingSim) toggleTimePlay();
 
     hydrateTripUI();
     renderTripLayers();
     updateFlightDisplay();
+    resetChatForRoom();
+    pollChatMessages(true);
     fetchNwsWeather(TRIP.origin.icao, 'Orig');
     fetchNwsWeather(TRIP.destination.icao, 'Dest');
     pollLiveAdsb();
@@ -1176,6 +1613,8 @@
     }
     updateExternalLinksForCallsign(state.callsign);
     updateFlightDisplay();
+    resetChatForRoom();
+    pollChatMessages(true);
     pollLiveAdsb();
     closeAllDrawers();
   }
@@ -1317,9 +1756,13 @@
     toggleBoardPanel,
     toggleScrubber,
     triggerPaAnnouncement,
+    requestLivePilotPa,
     hidePaBanner,
     togglePaVoice,
     toggleMuteAudio,
+    saveChatNickFromInput,
+    editChatNick,
+    handleChatSubmit,
     focusCamera,
     toggleWeatherRadar,
     toggleWaypoints,
@@ -1388,6 +1831,12 @@
       const muteBtn = document.getElementById('btnMuteAudio');
       if (muteBtn) muteBtn.textContent = state.muted ? '🔇 MUTE' : '🔊 ON';
 
+      try {
+        const savedNick = (localStorage.getItem('skydrinking_nick') || '').trim().slice(0, 20);
+        if (savedNick) state.chatNick = savedNick;
+      } catch (_e) { /* ignore storage restrictions */ }
+      syncChatNickUI();
+
       engineStats.ready = true;
       engineStats.version = BOOT.engine.version;
       engineStats.bootstrapCounts = {
@@ -1441,6 +1890,8 @@
 
       updateFlightDisplay();
       renderAmbientTraffic();
+      resetChatForRoom();
+      pollChatMessages(true);
       fetchNwsWeather(TRIP.origin.icao, 'Orig');
       fetchNwsWeather(TRIP.destination.icao, 'Dest');
       pollLiveAdsb();
@@ -1451,6 +1902,12 @@
       setInterval(() => {
         if (!state.liveAdsbData) renderAmbientTraffic();
       }, 3000);
+      setInterval(() => {
+        state.chatPollTick += 1;
+        if (state.openDrawer === 'chat' || (!document.hidden && state.chatPollTick % 4 === 0)) {
+          pollChatMessages(false);
+        }
+      }, 5000);
       setInterval(pollLiveAdsb, 12000);
       setInterval(() => {
         if (TRIP) {
